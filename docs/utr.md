@@ -69,6 +69,16 @@ obligations:
 Each obligation must be proved by at least one case. Detection is
 language-neutral by default (English patterns) and configurable:
 
+Alternative branches without quoted labels are checked by the meaningful
+words next to the alternative marker (for example, `tap` and `right` in
+`long tap or right click`). Conditional branches are checked by the first
+meaningful words of the condition clause.
+
+`atf check` fails on an uncovered obligation. A project that still has
+legacy gaps pins their number in `completeness.obligationsUncovered` of the
+baseline file; a new gap fails the ratchet. `atf completeness --baseline`
+checks the same ratchet.
+
 ```js
 export default defineConfig({
     // ...
