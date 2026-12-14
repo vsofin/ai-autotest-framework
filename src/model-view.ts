@@ -1,0 +1,370 @@
+// Assembly, summary and structural diff of the test model.
+//
+// The source of truth is the `*.model.md` directory (1 file = 1 table): plain text,
+// readable in git diff and by LLMs. Here the model is assembled into a projection
+// for tools (`model.json`), a summary is printed and the version diff is computed.
+
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+import { keyOf } from "./keys.js";
+import { readPageModuleText } from "./page-ast.js";
+import {
+    epicOf,
+    readDeferred,
+    readEpicCatalog,
+    readRequirements,
+} from "./requirements.js";
+import { loadTextModelDir } from "./text-model.js";
+import type {
+    EpicCatalog,
+    ModelCase,
+    ModelStep,
+    ModelTable,
+    ProjectConfig,
+    RequirementRecord,
+    TestModel,
+} from "./types.js";
+
+export interface ModelCoverage {
+    total: number;
+    covered: number;
+    uncovered: string[];
+    deferred: string[];
+}
+
+/// Model with projections for reports and the admin console.
+export interface LoadedModel {
+    model: TestModel & {
+        source: string;
+        sheets: string[];
+        epics: Record<string, Record<string, string[]>>;
+    };
+    problems: string[];
+    coverage: ModelCoverage;
+    requirements: Map<string, RequirementRecord>;
+    catalog: EpicCatalog;
+}
+
+/// Full Page Object text: the main file plus its `pages/<id>/*.ts` sections.
+export function readPageText(pagesDir: string, id: string): string {
+    return readPageModuleText(pagesDir, id);
+}
+
+/// Order sheet names: role order from the config, then the rest alphabetically.
+function orderedSheets(tables: readonly ModelTable[], roles: readonly string[]): string[] {
+    const present = new Set(tables.map((t) => t.sheet).filter(Boolean));
+    const result: string[] = [];
+    for (const name of roles) {
+        if (present.has(name)) {
+            result.push(name);
+            present.delete(name);
+        }
+    }
+    return [...result, ...[...present].sort((a, b) => a.localeCompare(b))];
+}
+
+/// Build the `epics[epicName][featureName] = [table.id, ...]` index.
+function buildEpicsIndex(
+    tables: readonly ModelTable[],
+    cases: readonly ModelCase[],
+    requirements: Map<string, RequirementRecord>,
+): Record<string, Record<string, string[]>> {
+    const epics: Record<string, Record<string, string[]>> = {};
+    const tableOrder = new Map(tables.map((t, idx) => [t.id, idx]));
+    const orderedCases = [...cases].sort(
+        (a, b) => (tableOrder.get(a.table) ?? 0) - (tableOrder.get(b.table) ?? 0) || a.num - b.num,
+    );
+    for (const item of orderedCases) {
+        for (const code of item.reqs) {
+            const rec = requirements.get(code);
+            const epicName = rec?.epicName ?? rec?.epic ?? item.epic ?? epicOf(code);
+            const featureName = rec?.featureName ?? rec?.feature ?? item.feature ?? "General";
+            epics[epicName] ??= {};
+            epics[epicName][featureName] ??= [];
+            if (!epics[epicName][featureName].includes(item.table)) {
+                epics[epicName][featureName].push(item.table);
+            }
+        }
+    }
+    return epics;
+}
+
+/// Compute coverage of UI requirements by model test cases.
+function computeCoverage(
+    cases: readonly ModelCase[],
+    requirements: Map<string, RequirementRecord>,
+    deferred: Set<string>,
+): ModelCoverage {
+    const coveredSet = new Set(cases.flatMap((c) => c.reqs));
+    const uncovered: string[] = [];
+    const deferredList: string[] = [];
+    let total = 0;
+    let covered = 0;
+    for (const [code, req] of requirements) {
+        if (req.kind !== "UI") continue;
+        if (deferred.has(epicOf(code))) {
+            deferredList.push(code);
+            continue;
+        }
+        total += 1;
+        if (coveredSet.has(code)) covered += 1;
+        else uncovered.push(code);
+    }
+    return { total, covered, uncovered, deferred: deferredList };
+}
+
+/// Read the text model directory together with the project requirements.
+export function loadModel(
+    config: ProjectConfig,
+    {
+        modelDir = config.paths.modelDir,
+        docsDir = config.paths.requirementsDir,
+        indexPath = config.paths.requirementsIndex,
+        deferredPath = config.paths.deferred,
+    }: {
+        modelDir?: string;
+        docsDir?: string;
+        indexPath?: string;
+        deferredPath?: string;
+    } = {},
+): LoadedModel {
+    const catalog = readEpicCatalog(indexPath as string);
+    const requirements = readRequirements(docsDir as string, { catalog });
+    const deferred = readDeferred(deferredPath);
+    // The configured model source is the source of truth; an explicit
+    // `modelDir` override is used by callers that read an ad-hoc directory.
+    const { model: base, problems } =
+        modelDir !== config.paths.modelDir
+            ? loadTextModelDir(modelDir as string, {
+                  requirements,
+                  catalog,
+                  deferred,
+                  generators: config.dataGenerators ? new Set(config.dataGenerators) : undefined,
+              })
+            : config.modelSource.load({ requirements, catalog, deferred });
+
+    // Stable order of tables (by sheet → id) and cases (by table → num).
+    const sheetOrder = config.roles.map((role) => role.sheet);
+    const sheetRank = (name: string) => {
+        const idx = sheetOrder.indexOf(name);
+        return idx >= 0 ? idx : sheetOrder.length;
+    };
+    const tables = [...base.tables].sort(
+        (a, b) => sheetRank(a.sheet) - sheetRank(b.sheet) || a.id.localeCompare(b.id),
+    );
+    const tableRank = new Map(tables.map((t, idx) => [t.id, idx]));
+    const tc = [...base.tc].sort(
+        (a, b) => (tableRank.get(a.table) ?? 0) - (tableRank.get(b.table) ?? 0) || a.num - b.num,
+    );
+
+    const source = modelDir && modelDir.startsWith(config.paths.root)
+        ? modelDir.slice(config.paths.root.length + 1).replace(/\\/g, "/")
+        : modelDir;
+
+    const model = {
+        source: source ?? "",
+        format: "text" as const,
+        sheets: orderedSheets(tables, sheetOrder),
+        epics: buildEpicsIndex(tables, tc, requirements),
+        tables,
+        tc,
+    };
+    const coverage = computeCoverage(tc, requirements, deferred);
+    return { model, problems, coverage, requirements, catalog };
+}
+
+/// Write the assembled model (`model.json`).
+export function writeModelJson(model: unknown, outPath: string): void {
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, `${JSON.stringify(model, null, 2)}\n`, "utf8");
+}
+
+/// Compact text summary of the model (`diff --text`).
+export function modelText(model: TestModel): string {
+    const lines = [`# ATF model (${model?.format ?? "?"})`];
+    for (const table of model?.tables ?? []) {
+        const path = (table.states ?? []).map((state) => state.url ?? state.title).join(" → ");
+        lines.push(
+            `table ${table.id} | ${table.sheet} | ${table.epic ?? "?"} / ${table.feature ?? "?"}` +
+                ` | roles: ${(table.roles ?? []).join(",") || "-"} | path: ${path || "-"}`,
+        );
+    }
+    const tables = new Map(model.tables.map((table) => [table.id, table]));
+    for (const item of model?.tc ?? []) {
+        const table = tables.get(item.table);
+        const path = (table?.states ?? []).map((state) => state.url ?? state.title).join(" → ");
+        lines.push(
+            `case ${item.id} | ${item.title || "-"} | req: ${(item.reqs ?? []).join(",")}` +
+                ` | roles: ${(item.roles ?? []).join(",") || "-"} | path: ${path || "-"}`,
+        );
+        for (const step of item.steps ?? []) {
+            lines.push(`  step ${step.id} | ${step.text} | data: ${step.data ?? "-"}`);
+            for (const expect of step.expects ?? []) {
+                lines.push(
+                    `    expect ${expect.id} | ${expect.text}` +
+                        (expect.data ? ` | data: ${expect.data}` : ""),
+                );
+            }
+        }
+    }
+    return lines.join("\n");
+}
+
+const codeList = (items: readonly string[] | undefined) => [...new Set(items ?? [])].sort();
+
+/// Structural model diff: tables, cases, steps, expectations and requirements.
+export function diffModels(before: TestModel | null, after: TestModel) {
+    const result = {
+        tables: { added: [] as string[], removed: [] as string[] },
+        cases: {
+            added: [] as string[],
+            removed: [] as string[],
+            changed: [] as Array<{ id: string; changes: string[]; before: ModelCase; after: ModelCase }>,
+        },
+        steps: {
+            added: [] as Array<{ case: string; id: string; text: string }>,
+            removed: [] as Array<{ case: string; id: string; text: string }>,
+            changed: [] as Array<{ case: string; id: string; before: ModelStep; after: ModelStep }>,
+        },
+        expects: {
+            added: [] as Array<{ case: string; step: string; id: string; text: string }>,
+            removed: [] as Array<{ case: string; step: string; id: string; text: string }>,
+            changed: [] as Array<{ case: string; step: string; id: string; before: any; after: any }>,
+        },
+        requirements: { added: [] as string[], removed: [] as string[] },
+    };
+
+    const beforeTables = new Map((before?.tables ?? []).map((t) => [t.id, t]));
+    const afterTables = new Map((after?.tables ?? []).map((t) => [t.id, t]));
+    for (const id of afterTables.keys()) if (!beforeTables.has(id)) result.tables.added.push(id);
+    for (const id of beforeTables.keys()) if (!afterTables.has(id)) result.tables.removed.push(id);
+
+    const beforeCases = new Map((before?.tc ?? []).map((c) => [c.id, c]));
+    const afterCases = new Map((after?.tc ?? []).map((c) => [c.id, c]));
+    for (const id of afterCases.keys()) if (!beforeCases.has(id)) result.cases.added.push(id);
+    for (const [id, item] of beforeCases) {
+        const next = afterCases.get(id);
+        if (!next) {
+            result.cases.removed.push(id);
+            continue;
+        }
+        const changes: string[] = [];
+        if ((item.title ?? "") !== (next.title ?? "")) changes.push("title");
+        if (codeList(item.reqs).join(",") !== codeList(next.reqs).join(",")) changes.push("requirements");
+        if (codeList(item.roles).join(",") !== codeList(next.roles).join(",")) changes.push("role");
+        if (codeList(item.tags).join(",") !== codeList(next.tags).join(",")) changes.push("tags");
+        if (changes.length) result.cases.changed.push({ id, changes, before: item, after: next });
+
+        const beforeSteps = new Map(item.steps.map((s) => [keyOf(s), s] as const));
+        const afterSteps = new Map(next.steps.map((s) => [keyOf(s), s] as const));
+        for (const [stepId, step] of afterSteps) {
+            const prev = beforeSteps.get(stepId);
+            if (!prev) {
+                result.steps.added.push({ case: id, id: stepId, text: step.text });
+                continue;
+            }
+            if ((prev.text ?? "") !== (step.text ?? "") || (prev.data ?? null) !== (step.data ?? null)) {
+                result.steps.changed.push({ case: id, id: stepId, before: prev, after: step });
+            }
+            const beforeExpects = new Map(prev.expects.map((e) => [keyOf(e), e] as const));
+            const afterExpects = new Map(step.expects.map((e) => [keyOf(e), e] as const));
+            for (const [expectId, expect] of afterExpects) {
+                const old = beforeExpects.get(expectId);
+                if (!old) {
+                    result.expects.added.push({ case: id, step: stepId, id: expectId, text: expect.text });
+                    continue;
+                }
+                if ((old.text ?? "") !== (expect.text ?? "") || (old.data ?? null) !== (expect.data ?? null)) {
+                    result.expects.changed.push({ case: id, step: stepId, id: expectId, before: old, after: expect });
+                }
+            }
+            for (const [expectId, expect] of beforeExpects) {
+                if (!afterExpects.has(expectId)) {
+                    result.expects.removed.push({ case: id, step: stepId, id: expectId, text: expect.text });
+                }
+            }
+        }
+        for (const [stepId, step] of beforeSteps) {
+            if (!afterSteps.has(stepId)) result.steps.removed.push({ case: id, id: stepId, text: step.text });
+        }
+    }
+
+    const beforeReqs = new Set((before?.tc ?? []).flatMap((c) => c.reqs));
+    const afterReqs = new Set((after?.tc ?? []).flatMap((c) => c.reqs));
+    for (const code of afterReqs) if (!beforeReqs.has(code)) result.requirements.added.push(code);
+    for (const code of beforeReqs) if (!afterReqs.has(code)) result.requirements.removed.push(code);
+    return result;
+}
+
+/// Human-readable `diffModels` output for the console.
+export function formatDiff(diff: ReturnType<typeof diffModels>): string {
+    const lines: string[] = [];
+    const list = (title: string, items: string[]) => {
+        if (!items.length) return;
+        lines.push(title);
+        for (const item of items) lines.push(`  ${item}`);
+    };
+    list("+ tables", diff.tables.added.map((id) => `+ ${id}`));
+    list("− tables", diff.tables.removed.map((id) => `− ${id}`));
+    for (const item of diff.cases.added) lines.push(`+ case ${item}`);
+    for (const item of diff.cases.removed) lines.push(`− case ${item}`);
+    for (const item of diff.cases.changed) {
+        lines.push(`~ case ${item.id}: ${item.changes.join(", ")}`);
+        if (item.changes.includes("title")) {
+            lines.push(`    "${item.before.title}" → "${item.after.title}"`);
+        }
+        if (item.changes.includes("requirements")) {
+            lines.push(`    req: ${codeList(item.before.reqs).join(", ") || "-"} → ${codeList(item.after.reqs).join(", ") || "-"}`);
+        }
+    }
+    for (const item of diff.steps.added) lines.push(`+ step ${item.case}/${item.id}: ${item.text}`);
+    for (const item of diff.steps.removed) lines.push(`− step ${item.case}/${item.id}: ${item.text}`);
+    for (const item of diff.steps.changed) {
+        lines.push(
+            `~ step ${item.case}/${item.id}: "${item.before.text}" → "${item.after.text}", data ${item.before.data ?? "-"} → ${item.after.data ?? "-"}`,
+        );
+    }
+    for (const item of diff.expects.added) lines.push(`+ expectation ${item.case}/${item.step}/${item.id}: ${item.text}`);
+    for (const item of diff.expects.removed) lines.push(`− expectation ${item.case}/${item.step}/${item.id}: ${item.text}`);
+    for (const item of diff.expects.changed) {
+        lines.push(`~ expectation ${item.case}/${item.step}/${item.id}: "${item.before.text}" → "${item.after.text}"`);
+    }
+    list("+ requirements", diff.requirements.added.map((code) => `+ ${code}`));
+    list("− requirements", diff.requirements.removed.map((code) => `− ${code}`));
+    return lines.length ? lines.join("\n") : "No changes.";
+}
+
+/// Brief parse summary for the console.
+export function formatSummary(
+    model: LoadedModel["model"],
+    problems: readonly string[],
+    coverage: ModelCoverage | null = null,
+): string {
+    const lines: string[] = [];
+    const steps = model.tc.reduce((sum, item) => sum + item.steps.length, 0);
+    const expects = model.tc.reduce(
+        (sum, item) => sum + item.steps.reduce((count, step) => count + step.expects.length, 0),
+        0,
+    );
+    lines.push(`Sheets: ${model.sheets.length}, tables: ${model.tables.length}, cases: ${model.tc.length}`);
+    lines.push(`Steps: ${steps}, expectations: ${expects}`);
+    for (const [epic, features] of Object.entries(model.epics)) {
+        const tables = Object.values(features).flat();
+        lines.push(`  ${epic}: features ${Object.keys(features).length}, tables ${tables.length}`);
+    }
+    const reqs = new Set(model.tc.flatMap((item) => item.reqs));
+    lines.push(`Requirements in cases: ${reqs.size}`);
+    if (coverage) {
+        lines.push(`Requirement coverage: ${coverage.covered} of ${coverage.total}`);
+        if (coverage.uncovered.length) lines.push(`  without cases: ${coverage.uncovered.join(", ")}`);
+        if (coverage.deferred.length) lines.push(`  deferred (deferred.json): ${coverage.deferred.length}`);
+    }
+    if (problems.length) {
+        lines.push(`Problems (${problems.length}):`);
+        for (const problem of problems) lines.push(`  - ${problem}`);
+    } else {
+        lines.push("No problems.");
+    }
+    return lines.join("\n");
+}

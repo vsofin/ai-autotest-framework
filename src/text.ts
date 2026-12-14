@@ -1,0 +1,38 @@
+// Comparison of text artifacts independent of line endings.
+//
+// The repository always uses LF (`.gitattributes`), but a Windows working copy
+// with `core.autocrlf=true` may contain CRLF — an artifact must not appear stale
+// because of that (the same check runs on Linux and Windows).
+
+/// Normalizes line endings to LF: `\r\n` and a lone `\r` become `\n`.
+export function normalizeEol(text: string): string {
+    return text.replace(/\r\n?/g, "\n");
+}
+
+/// `true` if the file exists and its text matches the expected one regardless of CRLF/LF.
+export function sameText(actual: string | null, expected: string): boolean {
+    return actual !== null && normalizeEol(actual) === normalizeEol(expected);
+}
+
+/// First line where the artifact diverges from the expected one: CI needs to know
+/// what exactly changed, not just that it is "stale". An empty string means no divergence.
+export function diffLine(actual: string | null, expected: string): string {
+    if (actual === null) return "file is missing";
+    const lines = (text: string) => {
+        const list = normalizeEol(text).split("\n");
+        // A trailing newline is not a separate line: otherwise the hint would
+        // show an empty line instead of the real divergence.
+        if (list[list.length - 1] === "") list.pop();
+        return list;
+    };
+    const have = lines(actual);
+    const want = lines(expected);
+    const limit = Math.max(have.length, want.length);
+    for (let index = 0; index < limit; index += 1) {
+        if (have[index] === want[index]) continue;
+        const left = index < have.length ? have[index] : "<end of file>";
+        const right = index < want.length ? want[index] : "<end of file>";
+        return `line ${index + 1}: file has ${left.trim()}, expected ${right.trim()}`;
+    }
+    return "";
+}
