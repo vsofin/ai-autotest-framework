@@ -1,7 +1,7 @@
 // Portable code generator and reconciliation of `specs/*.spec.ts` + `pages/*.ts` (`core/codegen.ts`).
 //
 // Parameterized by `ProjectConfig`: roles, fixtures and import paths come from
-// the project config, without hardcoding SVARGA.
+// the project config, without hardcoding any specific project.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

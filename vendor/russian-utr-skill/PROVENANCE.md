@@ -1,6 +1,6 @@
 # Provenance: russian-utr-skill
 
-- Upstream: the SVARGA project, `.cline/skills/russian-utr-skill`
+- Upstream: Russian UTR (Unified Text Requirements) skill, version 1.0.0
 - Skill version: 1.0.0
 - License: MIT (see `LICENSE`)
 - Vendored on: 2026-12-14

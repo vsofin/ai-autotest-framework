@@ -1,7 +1,7 @@
 // Portable parser of UTR requirements from Markdown tables (`docs/requirements/`).
 //
 // Supports tables both with 5 columns (`Code | Requirement | Role | Screen | Check`)
-// and with a 6th column (`Visibility`). Not tied to admin or SVARGA.
+// and with a 6th column (`Visibility`). Project-agnostic.
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
