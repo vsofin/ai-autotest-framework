@@ -2,35 +2,79 @@
 
 [Russian version](README.ru.md)
 
-Text-first, AI-friendly end-to-end testing for TypeScript projects.
+**Generate complete UI E2E autotests from a single prompt or a requirement change — and prove deterministically that nothing is missed.**
 
-Test cases live in readable Markdown models. The framework compiles them into a
-single model, generates Playwright specs and Page Object stubs, and links every
-step to a requirement. CI gates check coverage, weak assertions, test-id
-policy, requirement completeness, and the minimal case set.
+AI agents are fast at writing Playwright tests, but without deterministic guardrails you cannot tell whether the generated suite actually covers every requirement, tests negative and boundary paths, uses real assertions instead of empty stubs, or leaves UI screens untested.
 
-The framework is project-agnostic. A project supplies paths, roles, runtime
-fixtures, and source adapters through one configuration file.
+**AI Autotest Framework (`atf`)** turns requirements and test models into a closed-loop, machine-verified contract:
 
-## Why
+1. You update a requirement table in Markdown (or give an AI agent a single prompt to add a feature and its tests).
+2. The agent writes or updates compact `*.model.md` test cases and implements the Page Object methods.
+3. `atf generate`, `atf verify`, and `atf check` deterministically verify that every requirement, every role, every negative/boundary/branch obligation, every route, and every `data-testid` is genuinely covered — with real assertions and a minimal non-redundant suite.
 
-- **Review tests like text.** A test case is a few lines of Markdown. Changes
-  are reviewed in a normal `git diff`, without a binary editor or a DSL.
-- **Generation, not handwriting.** Specs and Page Object stubs are generated
-  from the model. `atf verify` fails when a generated file drifts from it.
-- **Traceability by construction.** Every case names requirement codes. The
-  toolchain reports requirement → case → step → Page-function links and the
-  reverse code coverage.
-- **AI-friendly.** The format is compact and unambiguous. An LLM can add a
-  case, and a human can review the diff.
-- **Quality gates.** Weak `expect()`, empty stubs, overloaded cases, redundant
-  cases, missing `data-testid` — all are reported deterministically.
+If the pipeline passes, coverage completeness is not an assumption — it is a verified fact.
+
+The framework is project-agnostic. Any TypeScript project supplies its paths, roles, runtime fixtures, and source adapters through a single `atf.config.mjs` file.
+
+## One-prompt & requirement-driven workflow
+
+```text
+Requirement change / single AI prompt
+        │
+        ▼
+  docs/requirements/*.md   ──(atf utr-lint)──▶ unambiguous, machine-parseable requirements
+        │
+        ▼
+  e2e/model/tables/*.model.md ──(atf parse)──▶ canonical model.json
+        │
+        ▼
+  atf generate / atf verify ──▶ Playwright *.spec.ts + Page Object stubs (zero drift)
+        │
+        ▼
+  atf check                 ──▶ AST assertion gate + 3-level completeness + Set Cover + testid gate
+        │
+        ▼
+  Playwright + Allure       ──(atf results / atf coverage)──▶ verified end-to-end run coverage
+```
+
+- **One prompt, full loop.** An AI agent receives a requirement change, updates the Markdown model, runs `atf generate`, fills in the Page Object methods, and iterates until `atf check` exits `0`.
+- **No silent shortcuts.** An agent cannot satisfy coverage with `throw new NotImplemented`, empty checks, `expect(true).toBe(true)`, or `toBeTruthy()` — TypeScript AST analysis rejects them.
+- **No forgotten edge cases.** Prohibitions, limits, and branches written in requirement text are automatically extracted as formal obligations that test cases must prove.
+- **No untested UI.** Reverse code coverage scans application routes and `data-testid` attributes in your source code and flags anything missing from the test suite.
+- **Review tests like text.** A test case is a few lines of Markdown reviewed in a normal `git diff`.
+
+## How completeness is proved: algorithms and libraries
+
+Confidence in 100% UI E2E coverage is achieved through deterministic static analysis and graph/optimization algorithms — never by heuristics or LLM self-grading.
+
+### Algorithms
+
+| Guarantee | Algorithm / Method | Module / Command |
+| --- | --- | --- |
+| **Unambiguous requirements** | Deterministic controlled-language linter implementing an **ASD-STE100** (Simplified Technical English) and **UTR** table-structure rule set (`STE-01`–`STE-07`, `UTR-01`–`UTR-03`). Checks sentence length, passive voice, hedges, contractions, phrasal verbs, nominalizations, requirement codes, and table shape. | `src/utr-lint.ts` (`atf utr-lint`) |
+| **Valid, deterministic test model** | Line-oriented **Markdown DSL parser** with exact `file:line` diagnostics, built-in data-generator validation, **Unicode-to-Latin transliteration** (`src/translit.json`), deterministic slugging, collision suffixing, and explicit `#id` conflict detection. | `src/text-model.ts`, `src/keys.ts` (`atf parse`) |
+| **Zero drift between model and specs** | **Idempotent code generator** producing Playwright `*.spec.ts` and Page Object stubs (`pages/*.ts`), paired with line-ending-normalized exact diff verification (`sameText`, `diffLine`). | `src/codegen.ts`, `src/text.ts` (`atf generate`, `atf verify`) |
+| **Real assertions, no AI stubs or cheating** | **TypeScript AST walker** (`ts.createSourceFile` + recursive AST traversal) over every Page Object method. Classifies each action/check as `implemented`, `stub` (`throw new NotImplemented`), or `weak` (missing `expect()`, trivial matchers like `toBeTruthy` / `toBeDefined` / `.not.toBeNull()`, or tautologies like `expect(true).toBe(true)`). | `src/page-ast.ts` (`atf check`, `atf completeness`) |
+| **Level 1 — Contract completeness** | **Set/relational matching** across requirements, roles, normalized routes (`normalizeRoute`), model cases, and Page Object statuses. Verifies that every active UI requirement has full (`every`, not just `some`) automation, scoped `req:` expectations, and that non-UI (`reference`) requirements are linked to unit tests via `// req: CODE`. | `src/completeness.ts`, `src/requirements.ts`, `src/coverage.ts` |
+| **Level 2 — Semantic obligation coverage** | **Pattern-based obligation extraction** from requirement text into three classes: **negative** (prohibitions, rejections, errors), **boundary** (limits, ranges, empty/max values), and **branch** (alternatives, conditions). Matches each extracted obligation against the corpus of steps, data, and expectations of the linked cases. Language-neutral and configurable via `utr`. | `src/utr-obligations.ts` (`atf completeness`, `atf check`) |
+| **Level 3 — Reverse code coverage** | **AST & source extraction** of application routes and `data-testid` attributes from UI source files (`src/ts-app.ts`), cross-checked against `data-testid` usage parsed from Page Objects and test helpers (`src/page-ast.ts`). Enforces a strict `testid-policy.json` allowlist gate requiring a written reason (`MIN_REASON >= 8` chars) for any untested `data-testid`. | `src/ts-app.ts`, `src/testid-gate.ts`, `src/completeness.ts` |
+| **Minimal non-redundant suite** | **Greedy Set Cover** over coverage elements (`req:<CODE>`, `role:<CODE>:<role>`, `obl:<CODE>:<kind>`). Partitions cases into `essential` (sole cover of an element), `selected` (greedy cover), `redundant` (100% subsumed by other cases), and `service`, while reporting uncovered `gaps`. | `src/optimal.ts` (`atf optimal`, `atf check`) |
+| **No quality regressions** | **Monotonic ratchet baselines** comparing current counts of known gaps, weak checks, and redundant cases against committed baselines; any increase fails CI. | `src/baseline.ts` (`atf check`, `atf completeness`, `atf optimal`) |
+| **End-to-end traceability & run proof** | **Bidirectional traceability graph** (`Requirement → Case → Step → Page Object Function`) combined with **Allure JSON result ingestion** to map actual Playwright execution outcomes back to requirement codes. | `src/traceability.ts`, `src/results.ts`, `src/manifest.ts`, `src/coverage.ts` |
+
+### Libraries & runtime stack
+
+The framework core intentionally minimizes dependencies so that verification is fast, portable, and deterministic:
+
+- **`typescript` (`^5.9.3`) — TypeScript Compiler API** (the sole runtime dependency): powers Page Object AST analysis, weak-assertion detection, `data-testid` extraction from TSX/TS sources, and code reference scanning.
+- **Node.js Standard Library (`>=22.6`)**: `node:fs`, `node:path`, `node:url`, and `node:test` for zero-dependency file processing, CLI execution, and unit testing.
+- **Playwright (`@playwright/test`)**: target execution runtime for the generated `*.spec.ts` files and Page Objects (peer requirement of the host project, not bundled in the core).
+- **Allure Results (JSON)**: standard test-result format read by `atf results` and `atf coverage` to prove that every requirement not only has code, but actually passed in the latest run.
+- **Controlled-language specifications (`vendor/`)**: MIT-licensed reference skills for **ASD-STE100** (Simplified Technical English) and **Russian UTR** (GOST R 58049-2017) used by authors and AI agents when writing requirements.
 
 ## Status
 
-Pre-release (`0.1.x`). The public API is stable enough for the first external
-project, but it can change in minor versions. The package is not published to
-npm yet; install it from GitHub.
+Pre-release (`0.1.x`). The public API is stable enough for external projects, though minor versions may evolve. The package is not published to npm yet; install it from GitHub.
 
 ## Install
 
@@ -39,9 +83,7 @@ npm install --save-dev "github:vsofin/ai-autotest-framework#v0.1.0"
 npx atf --help
 ```
 
-Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a
-dependency). Playwright is required by the generated specs, not by the
-framework core.
+Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). Playwright is required by the generated specs, not by the framework core.
 
 ## Quick start
 
@@ -116,7 +158,7 @@ Then:
 npx atf parse        # model/model.json + a summary
 npx atf generate     # specs and Page Object stubs
 npx atf verify       # fail if generated files drift from the model
-npx atf check        # the full static pipeline
+npx atf check        # the full static completeness pipeline
 ```
 
 ## The model format
@@ -134,12 +176,9 @@ One file is one table (a screen or a section). File name: `<table.id>.model.md`.
 | `- <step text> [#id] [\| "data"]` | A step. The explicit id stabilizes the generated function name. |
 | `  => <text> [REQ-...] [\| "data"]` | An expectation of the step above. |
 
-Data cells accept a literal (`"user@example.com"`), a number, or a built-in
-generator call (`Data.email()`, `Data.uuid()`, `Data.phone()`). A step may have
-several expectations.
+Data cells accept a literal (`"user@example.com"`), a number, or a built-in generator call (`Data.email()`, `Data.uuid()`, `Data.phone()`). A step may have several expectations.
 
-The parser reports problems with file and line. `atf parse` exits non-zero on
-problems, and `atf generate` refuses to run on a broken model.
+The parser reports problems with file and line. `atf parse` exits non-zero on problems, and `atf generate` refuses to run on a broken model.
 
 ## Commands
 
@@ -158,8 +197,7 @@ problems, and `atf generate` refuses to run on a broken model.
 | `atf results` | Latest run manifest from Allure results. |
 | `atf utr-lint` | Check requirement text against Simplified Technical English. |
 
-Global option `--config=path` selects the configuration file; the default is
-`atf.config.mjs` in the working directory.
+Global option `--config=path` selects the configuration file; the default is `atf.config.mjs` in the working directory.
 
 ### `atf check`
 
@@ -175,9 +213,7 @@ The static pipeline verifies:
 
 ### `atf utr-lint`
 
-The English analog of the Russian UTR (unified text requirements) skill. It
-applies a deterministic subset of Simplified Technical English (ASD-STE100) and
-of the UTR requirement-table structure:
+The English analog of the Russian UTR (unified text requirements) skill. It applies a deterministic subset of Simplified Technical English (ASD-STE100) and of the UTR requirement-table structure:
 
 ```bash
 npx atf utr-lint                    # lint docs/requirements in strict mode
@@ -185,11 +221,7 @@ npx atf utr-lint docs/requirements --mode=normal
 npx atf utr-lint --json
 ```
 
-Rules: long sentences, semicolons, passive voice, hedges, contractions,
-phrasal verbs, nominalizations, plus table-structure checks (row width,
-malformed codes, empty cells). Exit code 1 on errors. The linter checks form
-only and never rewrites meaning. See [docs/utr.md](docs/utr.md) for the rule
-table and for configuring obligation patterns in another language.
+Rules: long sentences, semicolons, passive voice, hedges, contractions, phrasal verbs, nominalizations, plus table-structure checks (row width, malformed codes, empty cells). Exit code 1 on errors. The linter checks form only and never rewrites meaning. See [docs/utr.md](docs/utr.md) for the rule table and for configuring obligation patterns in another language.
 
 ## Requirement documents
 
@@ -201,45 +233,18 @@ Requirements are Markdown tables:
 | `AUTH-LOGIN-01` | A guest signs in with an email and a password. | guest | /login | UI | guest |
 ```
 
-The `Check` column is the requirement kind: `UI` for a requirement that an
-end-to-end case must cover, or another value (for example `reference`) for a
-requirement proved by unit tests. The optional `Visibility` column names the
-roles that see the requirement.
+The `Check` column is the requirement kind: `UI` for a requirement that an end-to-end case must cover, or another value (for example `reference`) for a requirement proved by unit tests. The optional `Visibility` column names the roles that see the requirement.
 
-`docs/requirements/index.md` is the epic catalog: epic code, name, features.
-Codes have the form `EPIC-FEATURE-NN`. The framework reads the epic and feature
-names from the catalog.
-
-## Completeness levels
-
-The `completeness` command checks three independent levels:
-
-1. **Contract** — every UI requirement has a role, a screen, an automated case,
-   and either a full automation or an explicit known issue. Unit tests link to
-   a requirement with `// req: CODE`.
-2. **Obligations** — the requirement text implies negative, boundary, or branch
-   checks, and some case proves each one. Detection is language-neutral; the
-   patterns are configurable via `utr` in the configuration.
-3. **Reverse coverage** — every route from the app code has a table, and every
-   `data-testid` in the UI sources is used or listed in the allowlist.
-
-## Relation to SVARGA
-
-The framework is extracted from the E2E core of the
-[SVARGA](https://github.com/vsofin/svarga) project. SVARGA keeps its
-project-specific configuration; the framework holds the reusable engine.
+`docs/requirements/index.md` is the epic catalog: epic code, name, features. Codes have the form `EPIC-FEATURE-NN`. The framework reads the epic and feature names from the catalog.
 
 ## Vendored skills
 
 The `vendor/` directory keeps two MIT-licensed skills, pinned for stability:
 
-- `vendor/russian-utr-skill/` — the Russian UTR skill (Unified Text
-  Requirements, based on GOST R 58049-2017).
-- `vendor/asd-ste100-skill/` — the English analog, based on ASD-STE100
-  Simplified Technical English, by Dustin Yuchen Teng.
+- `vendor/russian-utr-skill/` — the Russian UTR skill (Unified Text Requirements, based on GOST R 58049-2017).
+- `vendor/asd-ste100-skill/` — the English analog, based on ASD-STE100 Simplified Technical English, by Dustin Yuchen Teng.
 
-Both are reference material for authors and AI agents. The framework itself
-does not execute Python: the English linter is native TypeScript.
+Both are reference material for authors and AI agents. The framework itself does not execute Python: the English linter is native TypeScript.
 
 See `PROVENANCE.md` in each directory for origin, commit, and license.
 
