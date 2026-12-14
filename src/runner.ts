@@ -174,6 +174,7 @@ export interface CoreCheckResult {
         overloadedCases: number;
         obligationsCovered: number;
         obligationsTotal: number;
+        obligationsUncovered: number;
         unitRefsCovered: number;
         unitRefsTotal: number;
         routesTotal: number;
@@ -206,6 +207,8 @@ export function runCoreCheck(
     const deferred = readDeferred(config.paths.deferred);
     const retired = readRetired(config.paths.retired);
     const known = readKnown(config.paths.knownIssues);
+    const baseline = config.paths.baseline ? readBaseline(config.paths.baseline) : null;
+    const obligationsBaseline = baseline?.completeness?.obligationsUncovered;
 
     const loaded = config.modelSource.load({ requirements, catalog, deferred });
     problems.push(...loaded.problems);
@@ -255,6 +258,7 @@ export function runCoreCheck(
     let weakChecks = 0;
     let obligationsCovered = 0;
     let obligationsTotal = 0;
+    let obligationsUncovered = 0;
     let unitRefsTotal = 0;
     let unitRefsCovered = 0;
 
@@ -309,6 +313,15 @@ export function runCoreCheck(
         const obs = evaluateObligations(extractObligations(req.text, config.utr), cases, code, config.utr);
         obligationsTotal += obs.length;
         obligationsCovered += obs.filter((o) => o.covered).length;
+        const missing = obs.filter((o) => !o.covered);
+        obligationsUncovered += missing.length;
+        if (missing.length && obligationsBaseline === undefined) {
+            problems.push(
+                `${code}: uncovered UTR obligations (${missing
+                    .map((o) => `${o.kind}: ${o.cue}`)
+                    .join(", ")})`,
+            );
+        }
 
         // Requirement screen ↔ state paths (warning unless allowlisted).
         const reqScreens = req.screen
@@ -359,8 +372,7 @@ export function runCoreCheck(
     const optimal = analyzeCoreOptimal({ requirements, model, deferred, utrConfig: config.utr });
 
     // Ratchet baseline (when configured).
-    if (config.paths.baseline) {
-        const baseline = readBaseline(config.paths.baseline);
+    if (baseline) {
         if (baseline?.completeness?.automatedFull !== undefined) {
             const r = checkRatchet({
                 label: "Fully automated",
@@ -378,6 +390,15 @@ export function runCoreCheck(
             });
             if (r.problem) problems.push(r.problem);
         }
+        if (obligationsBaseline !== undefined) {
+            const r = checkRatchet({
+                label: "Uncovered UTR obligations",
+                current: obligationsUncovered,
+                baseline: obligationsBaseline,
+                direction: "down",
+            });
+            if (r.problem) problems.push(r.problem);
+        }
     }
 
     return {
@@ -391,6 +412,7 @@ export function runCoreCheck(
             overloadedCases,
             obligationsCovered,
             obligationsTotal,
+            obligationsUncovered,
             unitRefsCovered,
             unitRefsTotal,
             routesTotal: appRoutes.length,

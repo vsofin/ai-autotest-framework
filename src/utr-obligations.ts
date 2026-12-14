@@ -15,6 +15,9 @@ export interface Obligation {
     kind: ObligationKind;
     cue: string;
     covered: boolean;
+    /// Significant requirement words that a proving case must mention.
+    /// Used for branch obligations without quoted alternatives.
+    terms?: string[];
 }
 
 // Unicode-aware word boundaries: work for any script.
@@ -69,6 +72,72 @@ const WORD_NUMBERS: Record<string, number> = {
     nine: 9,
     ten: 10,
 };
+
+const STOP_WORDS = new Set([
+    "the", "and", "or", "to", "of", "in", "on", "for", "with", "is", "are",
+    "a", "an", "if", "when", "then", "it", "this", "that", "be", "by",
+    "from", "at", "as", "its", "their", "not", "no", "does", "do",
+    "и", "в", "во", "на", "с", "со", "к", "ко", "по", "для", "не", "что",
+    "это", "как", "при", "или", "если", "то", "но", "а", "о", "об", "от",
+    "до", "из", "за", "у", "же", "бы", "его", "ее", "её", "их", "ним",
+    "ней", "нем", "нём", "тот", "эта", "этот", "эти", "так", "там", "тут",
+]);
+
+function meaningfulTokens(text: string): string[] {
+    return (String(text ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(
+        (token) => token.length >= 3 && !STOP_WORDS.has(token),
+    );
+}
+
+/// One closest meaningful word in the given direction from `from`.
+function adjacentTerm(tokens: string[], from: number, step: number): string | undefined {
+    for (let i = from; i >= 0 && i < tokens.length; i += step) {
+        const token = tokens[i];
+        if (token && !STOP_WORDS.has(token)) return token;
+    }
+    return undefined;
+}
+
+function termStem(token: string): string {
+    // A short prefix tolerates Russian and English inflections without a
+    // full morphological analyzer ("оценку" ↔ "оценить", "clicks" ↔ "click").
+    return token.length > 4 ? token.slice(0, 4) : token;
+}
+
+function corpusHasTerm(corpus: string, term: string): boolean {
+    const stem = termStem(term);
+    const words = corpus.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    return words.some(
+        (word) => word === term || (stem.length >= 4 && word.startsWith(stem)),
+    );
+}
+
+/// Terms around a bare "or" match: one closest meaningful word on each side.
+function orBranchTerms(text: string, pattern: RegExp): string[] {
+    const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+    const rx = new RegExp(pattern.source, flags);
+    const match = rx.exec(text);
+    if (!match || match.index === undefined) return [];
+    const left = meaningfulTokens(text.slice(0, match.index));
+    const right = meaningfulTokens(text.slice(match.index + match[0].length));
+    const terms: string[] = [];
+    const leftTerm = adjacentTerm(left, left.length - 1, -1);
+    const rightTerm = adjacentTerm(right, 0, 1);
+    if (leftTerm) terms.push(leftTerm);
+    if (rightTerm) terms.push(rightTerm);
+    return terms;
+}
+
+/// Terms after a conditional marker (`if`, `when`, `если`), capped so a long
+/// tail of the sentence does not become a checklist of unrelated words.
+function conditionTerms(text: string, pattern: RegExp): string[] {
+    const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+    const rx = new RegExp(pattern.source, flags);
+    const match = rx.exec(text);
+    if (!match || match.index === undefined) return [];
+    const tail = text.slice(match.index + match[0].length).split(/[,.;:]/)[0] ?? "";
+    return meaningfulTokens(tail).slice(0, 2);
+}
 
 const NEGATIVE_SIGNAL = word(
     "not|cannot|can't|never|disabled|hidden|forbidden|denied|reject(?:s|ed)?|error|invalid|empty|missing|" +
@@ -127,25 +196,31 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
         quotedRaw.flags.includes("g") ? quotedRaw.flags : `${quotedRaw.flags}g`,
     );
     const quoted = [...text.matchAll(quotedRx)].map((m) => m[1].trim());
-    const hasOr = (config?.orPattern ?? OR_PATTERN).test(text);
+    const orPattern = config?.orPattern ?? OR_PATTERN;
+    orPattern.lastIndex = 0;
+    const hasOr = orPattern.test(text);
     const hasBranchContext = (config?.branchContextPattern ?? BRANCH_CONTEXT).test(text);
     const condRx = config?.conditionalBranchPattern ?? CONDITIONAL_BRANCH;
     condRx.lastIndex = 0;
     const condMatch = condRx.exec(text);
 
     if (hasOr) {
+        const terms = orBranchTerms(text, orPattern);
         obligations.push({
             kind: "branches",
             cue: quoted.length >= 2 ? quoted.slice(0, 4).join(" / ") : 'alternative "or"',
             covered: false,
+            ...(quoted.length < 2 && terms.length ? { terms } : {}),
         });
     } else if (hasBranchContext && quoted.length >= 2) {
         obligations.push({ kind: "branches", cue: quoted.slice(0, 4).join(" / "), covered: false });
     } else if (condMatch) {
+        const terms = conditionTerms(text, condRx);
         obligations.push({
             kind: "branches",
             cue: `condition "${condMatch[0].trim().toLowerCase()}"`,
             covered: false,
+            ...(terms.length ? { terms } : {}),
         });
     }
 
@@ -254,10 +329,15 @@ export function obligationSignal(
         }
         return (config?.boundaryGenericSignalPattern ?? BOUNDARY_GENERIC_SIGNAL).test(corpus);
     }
-    if (obligation.cue.includes(" / ")) {
-        const items = obligation.cue.split(" / ").map((s) => s.toLowerCase());
-        const hits = items.filter((item) => corpus.includes(item)).length;
-        return hits >= Math.min(3, items.length);
+    if (obligation.kind === "branches") {
+        if (obligation.cue.includes(" / ")) {
+            const items = obligation.cue.split(" / ").map((s) => s.toLowerCase());
+            const hits = items.filter((item) => corpus.includes(item)).length;
+            if (hits >= Math.min(3, items.length)) return true;
+        }
+        if (obligation.terms?.length) {
+            return obligation.terms.every((term) => corpusHasTerm(corpus, term));
+        }
     }
     return false;
 }

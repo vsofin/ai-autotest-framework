@@ -23,6 +23,24 @@ test("branch cues are extracted from alternatives", () => {
     assert.ok(obligations.some((item) => item.kind === "branches"));
 });
 
+test("bare or branches require both sides in the proving case", () => {
+    const obligations = extractObligations("The page opens on a long tap or a right click.");
+    const branch = obligations.find((item) => item.kind === "branches");
+    assert.ok(branch);
+    assert.deepEqual(branch.terms, ["tap", "right"]);
+    assert.equal(obligationSignal(branch, "long tap and right click open the transfer"), true);
+    assert.equal(obligationSignal(branch, "long tap opens the transfer"), false);
+});
+
+test("conditional branches use terms from the condition clause", () => {
+    const obligations = extractObligations("If the browser supports WebGL2, show the globe button.");
+    const branch = obligations.find((item) => item.kind === "branches");
+    assert.ok(branch);
+    assert.deepEqual(branch.terms, ["browser", "supports"]);
+    assert.equal(obligationSignal(branch, "browser supports WebGL2: the button is visible"), true);
+    assert.equal(obligationSignal(branch, "the globe button is visible"), false);
+});
+
 test("obligationSignal matches a proving case", () => {
     const obligations = extractObligations("A guest cannot open the admin page.");
     const signal = obligationSignal(obligations[0], "the access denied page is visible");

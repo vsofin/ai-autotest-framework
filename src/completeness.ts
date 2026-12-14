@@ -743,6 +743,7 @@ export function completenessCommand(config: ProjectConfig, argv: readonly string
             automatedFull: report.summary.automatedFull,
             weakChecks: report.summary.weakChecksCount,
             casesWithoutExpects: report.summary.casesWithoutExpects,
+            obligationsUncovered: report.summary.obligationsTotal - report.summary.obligationsCovered,
         });
         console.log(`Completeness baseline written: ${path}`);
     }
@@ -763,6 +764,19 @@ export function completenessCommand(config: ProjectConfig, argv: readonly string
             return 1;
         }
         if (result.improved) console.log(result.improved);
+        if (baseline.completeness.obligationsUncovered !== undefined) {
+            const gaps = checkRatchet({
+                label: "Uncovered UTR obligations",
+                current: report.summary.obligationsTotal - report.summary.obligationsCovered,
+                baseline: baseline.completeness.obligationsUncovered,
+                direction: "down",
+            });
+            if (gaps.problem) {
+                console.error(gaps.problem);
+                return 1;
+            }
+            if (gaps.improved) console.log(gaps.improved);
+        }
     }
 
     const writeOpt = options.get("write");
