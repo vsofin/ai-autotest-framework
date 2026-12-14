@@ -197,7 +197,6 @@ export interface ProjectRuntime {
     dataImport: string;
     pageImport: string;
     baseFixtures: string[];
-    emailDomain?: string;
 }
 
 export interface ProjectConfig {

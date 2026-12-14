@@ -142,7 +142,6 @@ export default defineConfig({
         dataImport: "../data",
         pageImport: "../page",
         baseFixtures: ["page"],
-        emailDomain: "example.com",
     },
     modelSource: createTextModelSource("e2e/model/tables"),
     app: {
@@ -176,7 +175,20 @@ npx atf check        # полный статический конвейер по
 | `- <step text> [#id] [\| "data"]` | Шаг. Явный id стабилизирует имя сгенерированной функции. |
 | `  => <text> [REQ-...] [\| "data"]` | Ожидание шага выше. |
 
-Ячейка данных принимает литерал (`"user@example.com"`), число или вызов встроенного генератора (`Data.email()`, `Data.uuid()`, `Data.phone()`). У шага может быть несколько ожиданий.
+Ячейка данных принимает литерал (`"user@example.com"`), число или вызов встроенного генератора (`Data.text()`, `Data.digits()`, `Data.email()`, `Data.int(min, max)`, `Data.oneOf(...)`, `Data.date(minYear, maxYear)`, `Data.env(name, fallback)`). У шага может быть несколько ожиданий.
+
+### Лёгкая точка входа рантайма (`ai-autotest-framework/runtime`)
+
+Воркеры тестов и лёгкие скрипты могут импортировать рантайм-хелперы из `"ai-autotest-framework/runtime"` без загрузки `typescript` и `node:fs`:
+
+```ts
+import { GENERATORS, createData, keyOf } from "ai-autotest-framework/runtime";
+
+export { GENERATORS };
+export const Data = createData({ emailDomain: "my-project.test" });
+```
+
+Экспортируемые символы: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `diffLine`. Точка входа — **только для Node** (не browser-entry), так как `data.ts` использует `node:crypto` и `process.env`. Приоритет домена почты в `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, при общем счётчике `serial` на процесс. Функции парсера (`resolveKeys`, `isRedundantId`) остаются в корневом экспорте.
 
 Парсер сообщает проблемы с файлом и строкой. `atf parse` завершается с ненулевым кодом при проблемах, а `atf generate` не работает с битой моделью.
 

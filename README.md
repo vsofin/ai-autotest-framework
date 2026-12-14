@@ -142,7 +142,6 @@ export default defineConfig({
         dataImport: "../data",
         pageImport: "../page",
         baseFixtures: ["page"],
-        emailDomain: "example.com",
     },
     modelSource: createTextModelSource("e2e/model/tables"),
     app: {
@@ -176,7 +175,20 @@ One file is one table (a screen or a section). File name: `<table.id>.model.md`.
 | `- <step text> [#id] [\| "data"]` | A step. The explicit id stabilizes the generated function name. |
 | `  => <text> [REQ-...] [\| "data"]` | An expectation of the step above. |
 
-Data cells accept a literal (`"user@example.com"`), a number, or a built-in generator call (`Data.email()`, `Data.uuid()`, `Data.phone()`). A step may have several expectations.
+Data cells accept a literal (`"user@example.com"`), a number, or a built-in generator call (`Data.text()`, `Data.digits()`, `Data.email()`, `Data.int(min, max)`, `Data.oneOf(...)`, `Data.date(minYear, maxYear)`, `Data.env(name, fallback)`). A step may have several expectations.
+
+### Lightweight runtime entry (`ai-autotest-framework/runtime`)
+
+Test workers and light scripts can import runtime helpers from `"ai-autotest-framework/runtime"` without pulling `typescript` or `node:fs`:
+
+```ts
+import { GENERATORS, createData, keyOf } from "ai-autotest-framework/runtime";
+
+export { GENERATORS };
+export const Data = createData({ emailDomain: "my-project.test" });
+```
+
+Exported symbols: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `diffLine`. This entry is **Node-only** (not a browser entry), because `data.ts` uses `node:crypto` and `process.env`. Email domain resolution priority in `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, with a shared per-process serial counter across instances. Parser helpers (`resolveKeys`, `isRedundantId`) remain on the root entry.
 
 The parser reports problems with file and line. `atf parse` exits non-zero on problems, and `atf generate` refuses to run on a broken model.
 

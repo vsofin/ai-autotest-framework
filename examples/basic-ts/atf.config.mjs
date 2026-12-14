@@ -28,7 +28,6 @@ export default defineConfig({
         dataImport: "../data",
         pageImport: "../page",
         baseFixtures: ["page"],
-        emailDomain: "example.com",
     },
     modelSource: createTextModelSource(modelDir),
     app: {
