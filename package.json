@@ -1,0 +1,61 @@
+{
+  "name": "ai-autotest-framework",
+  "version": "0.1.0",
+  "description": "Text-first, AI-friendly E2E framework for TypeScript. Write tests as readable Markdown models, generate Playwright specs and Page Object stubs, link every step to a requirement, and gate quality in CI: coverage, weak assertions, test-id policy.",
+  "license": "MIT",
+  "author": "Vladimir Sofin",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "keywords": [
+    "e2e",
+    "testing",
+    "playwright",
+    "requirements",
+    "test-model",
+    "ai",
+    "llm",
+    "typescript"
+  ],
+  "bin": {
+    "atf": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
+  },
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "README.ru.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/translit.json','dist/translit.json')\"",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "example:parse": "node --import tsx src/cli.ts parse --config examples/basic-ts/atf.config.mjs",
+    "example:generate": "node --import tsx src/cli.ts generate --config examples/basic-ts/atf.config.mjs",
+    "example:verify": "node --import tsx src/cli.ts verify --config examples/basic-ts/atf.config.mjs",
+    "example:check": "node --import tsx src/cli.ts check --config examples/basic-ts/atf.config.mjs",
+    "example:lint": "node --import tsx src/cli.ts utr-lint --config examples/basic-ts/atf.config.mjs"
+  },
+  "dependencies": {
+    "typescript": "^5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.15",
+    "tsx": "^4.23.16"
+  }
+}

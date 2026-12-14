@@ -1,0 +1,93 @@
+# UTR for English projects
+
+UTR (Unified Text Requirements) is a controlled language for requirement
+statements. A reader must understand a requirement the same way the author
+does, without asking a question. The Russian UTR skill applies the principles
+of GOST R 58049-2017 to Russian technical text.
+
+This framework also targets English projects. The English analog of UTR is
+**Simplified Technical English (ASD-STE100)**. ASD-STE100 is a controlled
+language with 53 writing rules and a controlled dictionary, published by ASD,
+the AeroSpace and Defense Industries Association of Europe. It removes the two
+main sources of misreading: words with several meanings and sentences with
+several possible structures.
+
+## What is included
+
+| Path | What it is |
+| --- | --- |
+| `vendor/russian-utr-skill/` | The Russian UTR skill (MIT), vendored as a stable snapshot. |
+| `vendor/asd-ste100-skill/` | The English analog (MIT), by Dustin Yuchen Teng, pinned to a commit. |
+| `src/utr-lint.ts` | A deterministic TypeScript linter used by `atf utr-lint`. |
+
+The vendored skills are reference material for authors and AI agents. The
+framework does not run Python. The vendored `asd-ste100-skill` includes a more
+complete Python linter (`scripts/ste-lint.py`); it is optional and useful when
+you want the full rule set outside the framework.
+
+## Linter rules
+
+`atf utr-lint` implements a deterministic subset that suits CI:
+
+| Rule | Check | Severity |
+| --- | --- | --- |
+| `STE-01` | Sentence longer than 20 words (strict) or 25 words (normal). | error in strict, warning in normal |
+| `STE-02` | Semicolon: write two sentences. | warning |
+| `STE-03` | Passive voice: name the actor. | warning |
+| `STE-04` | Hedged or vague word: may, might, various, etc. | warning |
+| `STE-05` | Contraction: write the full form. | warning |
+| `STE-06` | Phrasal verb: use one plain verb. | warning |
+| `STE-07` | Nominalization: use the verb form. | warning |
+| `UTR-01` | Malformed requirement code in a table. | error |
+| `UTR-02` | Requirement row has fewer than 5 columns. | error |
+| `UTR-03` | Empty required cell in a requirement row. | error |
+
+The linter checks form only. It never changes the meaning of the text.
+
+```bash
+npx atf utr-lint                          # docs/requirements, strict mode
+npx atf utr-lint docs/requirements --mode=normal
+npx atf utr-lint --json
+npx atf utr-lint --warnings-as-errors
+```
+
+Exit code is 1 when an error is found, or when any finding is found with
+`--warnings-as-errors`.
+
+## Requirement obligations
+
+The `completeness` command reads the requirement text and extracts
+obligations:
+
+- **negative** — the requirement forbids something (`cannot`, `must not`,
+  `only the owner`, `read-only`, ...);
+- **boundary** — the requirement sets a limit (`from 2 to 40`, `up to 10`,
+  `exactly one`, ...);
+- **branch** — the requirement describes alternatives (`if`, `otherwise`,
+  `"Accepted" or "Returned"`, ...).
+
+Each obligation must be proved by at least one case. Detection is
+language-neutral by default (English patterns) and configurable:
+
+```js
+export default defineConfig({
+    // ...
+    utr: {
+        negativePatterns: [/verboten/iu],
+        boundaryPatterns: [/von \d+ bis \d+/iu],
+        extraNegativePatterns: [/gesperrt/iu],
+    },
+});
+```
+
+`negativePatterns` and `boundaryPatterns` replace the defaults; `extra*`
+patterns append to them. The other patterns (`orPattern`, `quotedPattern`,
+`conditionalBranchPattern`, `branchContextPattern`, coverage signals) are
+documented in `UtrObligationConfig` in `src/types.ts`.
+
+## Limits
+
+Both the linter and obligation detection use regular expressions, not a
+parser. They are deterministic and fast, and they can produce false positives.
+Treat warnings as review hints. The tools do not certify compliance with
+ASD-STE100 or GOST.

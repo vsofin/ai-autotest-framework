@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+*.log
+*.tgz
+.DS_Store
+
+# Temporary artifacts of the example project
+examples/basic-ts/e2e/allure-results/
+examples/basic-ts/e2e/test-results/
+examples/basic-ts/e2e/model/model.json
