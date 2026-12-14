@@ -1,6 +1,6 @@
 {
   "name": "ai-autotest-framework",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Text-first, AI-friendly E2E framework for TypeScript. Write tests as readable Markdown models, generate Playwright specs and Page Object stubs, link every step to a requirement, and gate quality in CI: coverage, weak assertions, test-id policy.",
   "license": "MIT",
   "author": "Vladimir Sofin",
@@ -27,6 +27,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js"
     },
     "./cli": {
       "types": "./dist/cli.d.ts",
