@@ -95,6 +95,10 @@ patterns append to them. The other patterns (`orPattern`, `quotedPattern`,
 `conditionalBranchPattern`, `branchContextPattern`, coverage signals) are
 documented in `UtrObligationConfig` in `src/types.ts`.
 
+The same patterns drive the obligation coverage elements
+(`obl:<CODE>:<kind>`) of `atf optimal`, so `atf check` and `atf optimal` agree
+on which cases prove a prohibition, a boundary, or a branch.
+
 ## Limits
 
 Both the linter and obligation detection use regular expressions, not a

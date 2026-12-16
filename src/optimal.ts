@@ -64,7 +64,7 @@ export function caseElements(
         const corpus = casesCorpusForReq([item], code);
         const obligations = extractObligations(requirements.get(code).text ?? "", config?.utr);
         for (const obligation of obligations) {
-            if (obligationSignal(obligation, corpus)) {
+            if (obligationSignal(obligation, corpus, config?.utr)) {
                 elements.add(obligationElementKey(code, obligation, obligations));
             }
         }
