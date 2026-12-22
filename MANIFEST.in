@@ -1,0 +1,7 @@
+include LICENSE
+include README.md
+include README.ru.md
+include pyproject.toml
+include ai_autotest_framework/translit.json
+include ai_autotest_framework/py.typed
+include docs/python.md

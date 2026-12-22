@@ -9,3 +9,23 @@ coverage/
 examples/basic-ts/e2e/allure-results/
 examples/basic-ts/e2e/test-results/
 examples/basic-ts/e2e/model/model.json
+
+# Python build and test artifacts
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+build/
+
+# Temporary artifacts of the Python example project
+examples/basic-py/e2e/allure-results/
+examples/basic-py/e2e/model/model.json
+examples/basic-py/e2e/model/requirements.json
+examples/basic-py/e2e/model/traceability.json
+examples/basic-py/e2e/model/optimal.json
+examples/basic-py/e2e/model/optimal.report.md
+examples/basic-py/e2e/model/results.json
+examples/basic-py/e2e/model/completeness.json
+examples/basic-py/e2e/model/completeness.report.md
+examples/basic-py/e2e/model/quality.baseline.json
+examples/basic-py/e2e/model/testid-allowlist.json
