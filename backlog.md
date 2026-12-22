@@ -1,6 +1,6 @@
 # Backlog: средние проблемы
 
-Источник — код-ревью обеих реализаций (`src/**` — TypeScript, `ai_autotest_framework/**` — Python).
+Источник — код-ревью обеих реализаций (`typescript/src/**` — TypeScript, `python/src/ai_autotest_framework/**` — Python).
 Высокоприоритетные проблемы сюда не входят: они исправлены в ветке `fix/high-priority-and-unity`.
 Каждая запись проверена по текущему коду ветки, а не по памяти отчёта.
 
@@ -39,68 +39,68 @@
 
 ### M-01 ⬜ Опции CLI через пробел теряются в обеих реализациях
 
-- **Где:** `src/cli-options.ts:7-14`, `ai_autotest_framework/cli_options.py:10-16`.
+- **Где:** `typescript/src/cli-options.ts:7-14`, `python/src/ai_autotest_framework/cli_options.py:10-16`.
 - **Симптом:** распознаётся только `--name=value`. `atf utr-lint --mode normal` молча работает в `strict`; `atf coverage --min 80` превращается в `Number(true) === 1`; так же теряются `--req CODE`, `--out FILE`, `--allure DIR`.
 - **Почему важно:** ошибка молчит и меняет смысл команды — худший класс багов в CLI-гейте.
-- **Что сделать:** в обоих парсерах принимать `--name value`, когда следующий аргумент не начинается с `--`; для флагов без значения оставить текущее поведение. Добавить парный тест в `tests/` и `tests_py/`.
+- **Что сделать:** в обоих парсерах принимать `--name value`, когда следующий аргумент не начинается с `--`; для флагов без значения оставить текущее поведение. Добавить парный тест в `typescript/tests/` и `python/tests/`.
 
 ### M-05 🟡 TS не видит `.tsx`/`.vue`/`.html` и нестандартные testid
 
-Исправлено в ветке: `src/page-ast.ts` теперь обходит `.ts/.tsx/.js/.jsx/.vue/.html`, `readPageModuleText` читает `.tsx`, `src/ts-app.ts:45` принимает id вида `[A-Za-z0-9_.:-]+`, файловый роутер учитывает `.vue`.
+Исправлено в ветке: `typescript/src/page-ast.ts` теперь обходит `.ts/.tsx/.js/.jsx/.vue/.html`, `readPageModuleText` читает `.tsx`, `typescript/src/ts-app.ts:45` принимает id вида `[A-Za-z0-9_.:-]+`, файловый роутер учитывает `.vue`.
 
 Осталось:
 
-- **const-карта в том же файле не резолвится.** `src/ts-app.ts:36-37` в комментарии обещает поддержку `data-testid={TEST_IDS.SUBMIT}`, когда карта объявлена в том же файле, но `src/ts-app.ts:41,73` читает только переданный `constValues`. Либо реализовать сбор `const X = {...}` из файла, либо убрать обещание из комментария.
-- **`/* @req CODE-1 */` без двоеточия не матчится.** `src/ts-app.ts:92` требует `req\s*:`. Привести к паритету с Python или явно задокументировать единственный синтаксис.
+- **const-карта в том же файле не резолвится.** `typescript/src/ts-app.ts:36-37` в комментарии обещает поддержку `data-testid={TEST_IDS.SUBMIT}`, когда карта объявлена в том же файле, но `typescript/src/ts-app.ts:41,73` читает только переданный `constValues`. Либо реализовать сбор `const X = {...}` из файла, либо убрать обещание из комментария.
+- **`/* @req CODE-1 */` без двоеточия не матчится.** `typescript/src/ts-app.ts:92` требует `req\s*:`. Привести к паритету с Python или явно задокументировать единственный синтаксис.
 
 ### M-06 ⬜ `atf parse` пишет `model.json` до проверки проблем и лжёт при `--no-write`
 
-- **Где:** `src/cli.ts:185-198`, `ai_autotest_framework/cli.py:110-126`.
+- **Где:** `typescript/src/cli.ts:185-198`, `python/src/ai_autotest_framework/cli.py:110-126`.
 - **Симптом:** файл пишется до проверки `problems`, поэтому последний корректный `model.json` перезаписывается частичным; при `--no-write` файл не создаётся, но строка `Model written: …` всё равно печатается.
 - **Что сделать:** писать только при `problems.length === 0`; при `--no-write` печатать другую строку (или ничего).
 
 ### M-07 ⬜ `check --json` не выдаёт валидный JSON
 
-- **Где:** `src/cli.ts:244-260`, `ai_autotest_framework/cli.py:171-188`.
+- **Где:** `typescript/src/cli.ts:244-260`, `python/src/ai_autotest_framework/cli.py:171-188`.
 - **Симптом:** перед документом печатается строка `Check: active UI …`, поэтому `atf check --json | jq` падает.
 - **Что сделать:** при `--json` печатать только JSON (строку сводки — в stderr или не печатать вовсе).
 
 ### M-13 ⬜ Дыры в подсчёте утверждений
 
-- **TS:** `src/page-ast.ts:84` считает вызов любого хелпера `expect*`/`assert*` утверждением, не заглядывая в тело — пустой `expectReady()` делает проверку `implemented`.
-- **Python:** `ai_autotest_framework/page_ast.py:103-147,263-273` спускается во вложенные функции и считает утверждения никогда не вызываемого кода.
+- **TS:** `typescript/src/page-ast.ts:84` считает вызов любого хелпера `expect*`/`assert*` утверждением, не заглядывая в тело — пустой `expectReady()` делает проверку `implemented`.
+- **Python:** `python/src/ai_autotest_framework/page_ast.py:103-147,263-273` спускается во вложенные функции и считает утверждения никогда не вызываемого кода.
 - **Что сделать:** в TS — резолвить тело хелпера в пределах модуля (как в Python) и требовать хотя бы одно реальное утверждение; в Python — не считать утверждения вложенных функций, которые не вызываются из проверяемой функции.
 
 ### M-14 ⬜ Обязательства считаются неверно
 
-- **Частично перекрывающиеся boundary-спаны.** `src/utr-obligations.ts:182` отбрасывает только полностью вложенные спаны, поэтому «at most 5 items» даёт два обязательства («at most 5» и «5 items»). Нужно сливать пересекающиеся интервалы.
-- **`lastIndex` у config-регулярок.** `extractObligations` сбрасывает `lastIndex` (`src/utr-obligations.ts:167,200,204`), но `obligationSignal` (`src/utr-obligations.ts:321,327,330`) вызывает `.test()` на пользовательских паттернах с флагом `g` без сброса — на нескольких одинаковых требованиях `covered` чередуется.
+- **Частично перекрывающиеся boundary-спаны.** `typescript/src/utr-obligations.ts:182` отбрасывает только полностью вложенные спаны, поэтому «at most 5 items» даёт два обязательства («at most 5» и «5 items»). Нужно сливать пересекающиеся интервалы.
+- **`lastIndex` у config-регулярок.** `extractObligations` сбрасывает `lastIndex` (`typescript/src/utr-obligations.ts:167,200,204`), но `obligationSignal` (`typescript/src/utr-obligations.ts:321,327,330`) вызывает `.test()` на пользовательских паттернах с флагом `g` без сброса — на нескольких одинаковых требованиях `covered` чередуется.
 - **Паритет:** проверить, что Python-эквивалент ведёт себя так же после правки TS.
 
 ### M-15 ⬜ Парсер требований не игнорирует fenced-блоки
 
-- **Где:** `src/requirements.ts:75-108`, `ai_autotest_framework/requirements.py:94`.
+- **Где:** `typescript/src/requirements.ts:75-108`, `python/src/ai_autotest_framework/requirements.py:94`.
 - **Симптом:** таблицы внутри ``` разбираются как реальные требования, тогда как `utr-lint` их пропускает. Пример в документации добавляет фантомное требование.
 - **Что сделать:** вести счётчик открытых ``` и пропускать строки внутри блока в обеих реализациях.
 
 ### M-16 ⬜ `NotImplemented` несёт текст шага, а парсер результатов ждёт ключи
 
-- **Где:** `src/step.ts:9-14` (`not implemented: ${step}`) против `src/results.ts:47-65` (режет сообщение по запятым на псевдо-ключи).
+- **Где:** `typescript/src/step.ts:9-14` (`not implemented: ${step}`) против `typescript/src/results.ts:47-65` (режет сообщение по запятым на псевдо-ключи).
 - **Симптом:** текст шага с запятой превращается в набор «ключей», и отчёт `results` показывает мусор.
 - **Что сделать:** передавать в исключение ключ (`modelStep.id ?? slug(modelStep.text)`) и/или добавить в результат отдельное поле с ключом, чтобы парсер не разбирал текст.
 
 ### M-17 ⬜ `formatTextModelTable` теряет пустые данные
 
-- **Где:** `src/text-model.ts:560,567` — проверка на истинность, поэтому `| ""` исчезает при обратном рендере.
+- **Где:** `typescript/src/text-model.ts:560,567` — проверка на истинность, поэтому `| ""` исчезает при обратном рендере.
 - **Что сделать:** проверять `!== null && !== undefined`, а не truthiness.
 
 ### M-18 🟡 Импорт страниц и зависимости сгенерированного спека
 
-Исправлено в ветке: TS-спек больше не хардкодит `../pages/${table.id}` — `pagesImportSpecifier` (`src/codegen.ts`) считает относительный путь от `specsDir` к `pagesDir` либо берёт `runtime.pagesImport`; `definePage` и `NotImplemented` экспортируются из `ai-autotest-framework/runtime`.
+Исправлено в ветке: TS-спек больше не хардкодит `../pages/${table.id}` — `pagesImportSpecifier` (`typescript/src/codegen.ts`) считает относительный путь от `specsDir` к `pagesDir` либо берёт `runtime.pagesImport`; `definePage` и `NotImplemented` экспортируются из `ai-autotest-framework/runtime`.
 
 Осталось:
 
-- Сгенерированный спек импортирует `allure-js-commons` (`src/codegen.ts:147`), которого нет ни в `dependencies`, ни в `peerDependencies` пакета. В этой ветке зависимость описана в разделах установки `README.md` / `README.ru.md` (её ставит проект, а не ядро). Осталось решить, объявлять ли её как `peerDependencies`.
+- Сгенерированный спек импортирует `allure-js-commons` (`typescript/src/codegen.ts:147`), которого нет ни в `dependencies`, ни в `peerDependencies` пакета. В этой ветке зависимость описана в разделах установки `README.md` / `README.ru.md` (её ставит проект, а не ядро). Осталось решить, объявлять ли её как `peerDependencies`.
 
 ### M-19 🟡 Примеры не запускаемы как тесты
 
@@ -118,25 +118,25 @@
 
 - **`atf-py` не задокументирован** и коллидирует по имени с npm-бином `atf` (`pyproject.toml`). Либо задокументировать оба, либо оставить один `atf`.
 - **Порядок обхода файлов различается:** TS сортирует через `localeCompare`, Python — по кодовым точкам. Это меняет порядок в отчётах и правило «последний побеждает» для дублей кодов. Нужно зафиксировать один порядок.
-- **Python `extract_file_router_routes` включает `route.ts` (API-маршруты) в UI-маршруты** (`ai_autotest_framework/app_source.py:159`), TS — нет. Привести к паритету.
+- **Python `extract_file_router_routes` включает `route.ts` (API-маршруты) в UI-маршруты** (`python/src/ai_autotest_framework/app_source.py:159`), TS — нет. Привести к паритету.
 - ~~README пинит `v0.1.0`~~ — исправлено в этой ветке: разделы установки переведены на `npm install --save-dev ai-autotest-framework` и `pip install ai-autotest-framework`, git-вариант указывает на `#v0.2.0`.
 
 ## Исправлено в ветке `fix/high-priority-and-unity`
 
 | ID | Что было | Где исправлено |
 | --- | --- | --- |
-| M-02 | Генераторы передавались только в ветке переопределения `modelDir` | `src/text-model.ts:497-512`, `src/model-view.ts:143,149`, `src/runner.ts:217`; `ai_autotest_framework/config.py:249-262`, `model_view.py:126-141`, `runner.py:156-162` |
-| M-03 | Python резал Screen только по пробелам | `ai_autotest_framework/runner.py:285,327`, `completeness.py:175,276` — `re.split(r"[,\s]+")`, паритет с `src/runner.ts:349,386` |
-| M-04 | `_normalize_keys` переводил ключи таблиц в camelCase | `ai_autotest_framework/config.py:29-53` — карты `tableFixtures`/`tableMarkers` сохраняются дословно |
+| M-02 | Генераторы передавались только в ветке переопределения `modelDir` | `typescript/src/text-model.ts:497-512`, `typescript/src/model-view.ts:143,149`, `typescript/src/runner.ts:217`; `python/src/ai_autotest_framework/config.py:249-262`, `model_view.py:126-141`, `runner.py:156-162` |
+| M-03 | Python резал Screen только по пробелам | `python/src/ai_autotest_framework/runner.py:285,327`, `completeness.py:175,276` — `re.split(r"[,\s]+")`, паритет с `typescript/src/runner.ts:349,386` |
+| M-04 | `_normalize_keys` переводил ключи таблиц в camelCase | `python/src/ai_autotest_framework/config.py:29-53` — карты `tableFixtures`/`tableMarkers` сохраняются дословно |
 | M-08 | Запись с CRLF на Windows | `newline="\n"` во всех `write_text` (13 мест в 9 файлах: `codegen.py`, `model_view.py`, `manifest.py`, `completeness.py`, `traceability.py`, `optimal.py`, `results.py`, `baseline.py`, `testid_gate.py`) |
-| M-09 | Traceback вместо чистого сообщения | `ai_autotest_framework/cli.py:77,207,237` — `try/except` с выходом 2 |
-| M-10 | Отсутствующий `runtime` проходил валидацию | `src/config.ts:124-129,180-197` — дефолты `RUNTIME_DEFAULTS` + строгая проверка обязательных полей |
-| M-11 | Относительный `modelSource` резолвился от cwd | `src/config.ts` — резолв от файла конфига, паритет с `config.py:241-244` |
-| M-12 | `ENOENT` на `--write-baseline=out/qa/base.json` | `src/baseline.ts:34` — `mkdirSync(dirname(path), { recursive: true })` |
+| M-09 | Traceback вместо чистого сообщения | `python/src/ai_autotest_framework/cli.py:77,207,237` — `try/except` с выходом 2 |
+| M-10 | Отсутствующий `runtime` проходил валидацию | `typescript/src/config.ts:124-129,180-197` — дефолты `RUNTIME_DEFAULTS` + строгая проверка обязательных полей |
+| M-11 | Относительный `modelSource` резолвился от cwd | `typescript/src/config.ts` — резолв от файла конфига, паритет с `config.py:241-244` |
+| M-12 | `ENOENT` на `--write-baseline=out/qa/base.json` | `typescript/src/baseline.ts:34` — `mkdirSync(dirname(path), { recursive: true })` |
 
 ## Что не проверено
 
-- `tests_py` под настоящим pytest: pytest в окружении отсутствует, регрессии прогонялись самописным шимом. В CI добавлен джоб `python` (pytest + гейты примера на Ubuntu/Windows, Python 3.10/3.13) — его результат ещё не получен.
+- `python/tests` под настоящим pytest: pytest в окружении отсутствует, регрессии прогонялись самописным шимом. В CI добавлен джоб `python` (pytest + гейты примера на Ubuntu/Windows, Python 3.10/3.13) — его результат ещё не получен.
 - Реальный прогон Playwright/Allure в обоих примерах.
 - `python -m build` и `twine check` локально не запускались (пакеты не установлены): sdist и wheel собраны напрямую через `setuptools.build_meta` во временной копии, содержимое и метаданные проверены; в CI добавлен джоб `package`.
 

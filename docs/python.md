@@ -2,9 +2,9 @@
 
 The repository ships two implementations of the same contract:
 
-- **TypeScript** (`src/`, `dist/`, npm package `ai-autotest-framework`) — for
+- **TypeScript** (`typescript/src/`, built to `dist/`, npm package `ai-autotest-framework`) — for
   Playwright + `@playwright/test` projects. Run it with `npx atf` / `atf`.
-- **Python** (`ai_autotest_framework/`, `pyproject.toml`, pip package
+- **Python** (`python/src/ai_autotest_framework/`, `pyproject.toml`, pip package
   `ai-autotest-framework`) — for `pytest` + `pytest-playwright` + Allure
   projects. Run it with `atf` installed via `pip` or
   `python -m ai_autotest_framework`.
@@ -13,6 +13,14 @@ Both share the Markdown requirements format, the `*.model.md` DSL, the JSON
 artifacts, and all CLI commands (`parse`, `generate`, `verify`, `diff`, `check`,
 `coverage`, `completeness`, `optimal`, `traceability`, `manifest`, `results`,
 `utr-lint`).
+
+Repository layout: `typescript/src` + `typescript/tests` for the TypeScript
+port, `python/src/ai_autotest_framework` + `python/tests` for the Python port.
+Both manifests (`package.json`, `pyproject.toml`) stay at the repository root so
+that installing from a git tag works without a subdirectory fragment. The
+Python package is importable only after installation
+(`pip install -e ".[runtime,dev]"`); for a one-off run without installation set
+`PYTHONPATH=python/src`.
 
 ## Install for Python
 

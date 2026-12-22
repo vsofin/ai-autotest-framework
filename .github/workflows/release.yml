@@ -30,12 +30,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install build twine
-      - run: python -m build
-      - run: python -m twine check dist/*
+      - run: python -m build --outdir dist-py
+      - run: python -m twine check dist-py/*
       - uses: actions/upload-artifact@v4
         with:
           name: python-dist
-          path: dist/*
+          path: dist-py/*
 
   publish-npm:
     needs: build

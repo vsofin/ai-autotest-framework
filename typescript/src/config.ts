@@ -2,7 +2,7 @@
 //
 // One configuration file holds all project specifics: paths, roles, runtime
 // fixtures, the application source adapter, and domain-specific UTR patterns.
-// The core (`src/*.ts`) knows nothing about a particular project.
+// The core (`typescript/src/*.ts`) knows nothing about a particular project.
 //
 // Supported: `atf.config.mjs`, `atf.config.js`, and `atf.config.ts`
 // (the last one needs Node with type stripping, i.e. 22.18+, or `tsx`).

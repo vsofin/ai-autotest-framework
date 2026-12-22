@@ -10,11 +10,11 @@
 ```bash
 npm ci
 npm run typecheck && npm test && npm run build
-python -m build
-python -m twine check dist/*
+python -m build --outdir dist-py
+python -m twine check dist-py/*
 ```
 
-`python -m build` создаёт `dist/ai_autotest_framework-X.Y.Z.tar.gz` и `dist/ai_autotest_framework-X.Y.Z-py3-none-any.whl`; `twine check` проверяет метаданные и README.
+`python -m build --outdir dist-py` создаёт `dist-py/ai_autotest_framework-X.Y.Z.tar.gz` и `dist-py/ai_autotest_framework-X.Y.Z-py3-none-any.whl` (отдельный каталог, потому что `dist/` занят сборкой TypeScript); `twine check` проверяет метаданные и README.
 3. Убедитесь, что CI на `main` зелёный, а `git status` не содержит незакоммиченных изменений.
 
 ## 2. Коммит, тег и публикация через workflow
@@ -28,7 +28,7 @@ git push origin vX.Y.Z
 
 Тег `v*` запускает `.github/workflows/release.yml`:
 
-- `build` — `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, `npm pack`, затем `python -m build` и `twine check dist/*`; артефакты `npm-package` и `python-dist` передаются дальше.
+- `build` — `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, `npm pack`, затем `python -m build --outdir dist-py` и `twine check dist-py/*`; артефакты `npm-package` и `python-dist` передаются дальше.
 - `publish-npm` — публикует tarball в npm с `--provenance --access public`.
 - `publish-pypi` — публикует wheel и sdist в PyPI через trusted publishing (OIDC, environment `pypi`).
 
@@ -37,7 +37,7 @@ git push origin vX.Y.Z
 После успешного workflow создайте GitHub Release для тега `vX.Y.Z`:
 
 ```bash
-gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes dist/* ai-autotest-framework-X.Y.Z.tgz
+gh release create vX.Y.Z --title "vX.Y.Z" --generate-notes dist-py/* ai-autotest-framework-X.Y.Z.tgz
 ```
 
 Или через веб-интерфейс: Releases → Draft a new release → тег `vX.Y.Z`, описание изменений, при необходимости приложить собранные артефакты.

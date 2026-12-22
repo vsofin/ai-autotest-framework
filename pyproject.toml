@@ -47,12 +47,13 @@ atf = "ai_autotest_framework.cli:main"
 atf-py = "ai_autotest_framework.cli:main"
 
 [tool.setuptools.packages.find]
+where = ["python/src"]
 include = ["ai_autotest_framework*"]
 
 [tool.setuptools.package-data]
 ai_autotest_framework = ["translit.json", "py.typed"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests_py"]
+testpaths = ["python/tests"]
 python_files = ["test_*.py"]
-pythonpath = ["."]
+pythonpath = ["python/src"]
