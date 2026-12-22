@@ -74,16 +74,26 @@
 
 ## Состояние
 
-Предварительный релиз (`0.1.x`). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет пока не опубликован в npm; установка — из GitHub.
+Предварительный релиз (`0.2.x`). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; до публикации этот выпуск можно установить с GitHub-тега `v0.2.0`.
 
 ## Установка
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.1.0"
+npm install --save-dev ai-autotest-framework
 npx atf --help
 ```
 
-Требования: Node.js 22.6 или новее, TypeScript 5.9 (ставится как зависимость). Playwright нужен сгенерированным спекам, а не ядру фреймворка.
+Либо напрямую из репозитория по тегу:
+
+```bash
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.0"
+```
+
+Требования: Node.js 22.6 или новее, TypeScript 5.9 (ставится как зависимость). Playwright (`@playwright/test`) и `allure-js-commons` нужны сгенерированным TypeScript-спекам, а не ядру фреймворка:
+
+```bash
+npm install --save-dev @playwright/test allure-js-commons
+```
 
 ## Быстрый старт
 
@@ -263,3 +273,32 @@ npx atf utr-lint --json
 ## Лицензия
 
 MIT. См. [LICENSE](LICENSE).
+
+## Python-проекты
+
+Для проектов на pytest + Playwright + Allure установите Python-пакет:
+
+```bash
+pip install ai-autotest-framework
+# с pytest, pytest-playwright, playwright и allure-pytest для сгенерированных тестов:
+pip install "ai-autotest-framework[runtime]"
+# или из локальной копии:
+pip install -e ".[runtime,dev]"
+# или из репозитория по тегу:
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.0"
+```
+
+Ядро фреймворка не имеет runtime-зависимостей. Сгенерированным Python-спекам нужны `pytest`, `pytest-playwright` и `allure-pytest` (а также `playwright`) — их ставит extra `runtime`.
+
+Конфигурация — `atf.config.py`, команды те же (`atf parse|generate|verify|check|...`).
+Подробности: [docs/python.md](docs/python.md), пример: [examples/basic-py](examples/basic-py).
+
+## Шаги Allure в TypeScript
+
+Сгенерированные TypeScript-спеки передают в `runCase` колбэк `step: (name, body) => allure.step(name, body)`. Используйте раннер из пакета `ai-autotest-framework/step` (пример `e2e/step.ts` его реэкспортирует) либо в своём `runCase` оборачивайте каждый action/check через `context.step`:
+
+```ts
+import { runCase } from "ai-autotest-framework/step";
+```
+
+Если `context.step` передан, `runCase` создаёт отдельный шаг на каждый шаг модели и каждое ожидание. Без него действия и проверки выполняются, но шаги в Allure не появятся.
