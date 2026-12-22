@@ -147,7 +147,7 @@ function inspectBody(node: ts.Node): {
             }
         }
         if (ts.isStringLiteralLike(n)) {
-            for (const match of n.text.matchAll(/data-testid=["']?([a-z0-9-]+)["']?/g)) {
+            for (const match of n.text.matchAll(/data-testid=["']?([A-Za-z0-9_.:-]+)["']?/g)) {
                 testIds.add(match[1]);
             }
         }
@@ -259,17 +259,17 @@ export function walkFiles(dir: string, exts: string | readonly string[], out: st
 export function extractUsedTestIds(dirs: readonly string[]): Set<string> {
     const used = new Set<string>();
     for (const dir of dirs) {
-        for (const file of walkFiles(dir, ".ts")) {
+        for (const file of walkFiles(dir, [".ts", ".tsx", ".js", ".jsx", ".vue", ".html"])) {
             const text = readFileSync(file, "utf8");
-            for (const match of text.matchAll(/getByTestId\(\s*["'`]([a-z0-9-]+)["'`]\s*\)/g)) {
+            for (const match of text.matchAll(/getByTestId\(\s*["'`]([A-Za-z0-9_.:-]+)["'`]\s*\)/g)) {
                 used.add(match[1]);
             }
             for (const match of text.matchAll(
-                /\b(?:testId|clickTestId|expectText|expectCount|expectVisible)\(\s*[^,\n]+,\s*["'`]([a-z0-9-]+)["'`]/g,
+                /\b(?:testId|clickTestId|expectText|expectCount|expectVisible)\(\s*[^,\n]+,\s*["'`]([A-Za-z0-9_.:-]+)["'`]/g,
             )) {
                 used.add(match[1]);
             }
-            for (const match of text.matchAll(/data-testid=["']?([a-z0-9-]+)["']?/g)) {
+            for (const match of text.matchAll(/data-testid=["']?([A-Za-z0-9_.:-]+)["']?/g)) {
                 used.add(match[1]);
             }
         }
@@ -279,15 +279,20 @@ export function extractUsedTestIds(dirs: readonly string[]): Set<string> {
 
 /// Read the Page Object table text together with the `pages/<tableId>/*.ts` sections.
 export function readPageModuleText(pagesDir: string, tableId: string): string {
-    const mainFile = join(pagesDir, `${tableId}.ts`);
     const parts: string[] = [];
-    if (existsSync(mainFile)) parts.push(readFileSync(mainFile, "utf8"));
+    for (const extension of [".ts", ".tsx"]) {
+        const mainFile = join(pagesDir, `${tableId}${extension}`);
+        if (existsSync(mainFile)) {
+            parts.push(readFileSync(mainFile, "utf8"));
+            break;
+        }
+    }
     const sectionDir = join(pagesDir, tableId);
     if (existsSync(sectionDir)) {
         for (const entry of readdirSync(sectionDir, { withFileTypes: true }).sort((a, b) =>
             a.name.localeCompare(b.name),
         )) {
-            if (entry.isFile() && entry.name.endsWith(".ts")) {
+            if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))) {
                 parts.push(readFileSync(join(sectionDir, entry.name), "utf8"));
             }
         }

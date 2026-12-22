@@ -3,7 +3,8 @@
 // A baseline is not a "goal" but a pinned level. A drop means lost checks and
 // fails CI; an increase prints a hint to raise the baseline deliberately.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export type Baseline = {
     coverage?: Record<string, number>;
@@ -30,6 +31,7 @@ export function updateBaseline(
         [section]: { ...(current[section] ?? {}), ...values },
     };
     if (note) next.note = note;
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`, "utf8");
     return next;
 }

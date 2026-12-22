@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { RUNTIME_DEFAULTS } from "./codegen.js";
 import type { ProjectConfig, ProjectPaths, ResolvedPaths } from "./types.js";
 
 export const CONFIG_NAMES = ["atf.config.mjs", "atf.config.js", "atf.config.ts"] as const;
@@ -118,7 +119,29 @@ export async function loadConfig(file?: string, cwd = process.cwd()): Promise<Pr
     if (!candidate || typeof candidate !== "object") {
         throw new Error(`Configuration ${full} does not export a default object (export default defineConfig({...})).`);
     }
+    // Runtime defaults mirror the Python package: a project only has to
+    // declare `fixturesImport` and `openImport`.
+    const runtime = { ...(candidate.runtime ?? {}) } as ProjectConfig["runtime"];
+    runtime.stepImport ??= RUNTIME_DEFAULTS.stepImport;
+    runtime.dataImport ??= RUNTIME_DEFAULTS.dataImport;
+    runtime.pageImport ??= RUNTIME_DEFAULTS.pageImport;
+    runtime.baseFixtures ??= [...RUNTIME_DEFAULTS.baseFixtures];
+    candidate.runtime = runtime;
+
     validateConfig(candidate, full);
+    if (candidate.language === "python") {
+        throw new Error(
+            `Configuration ${full} targets Python. Use the Python package instead: ` +
+                "pip install git+https://github.com/vsofin/ai-autotest-framework && atf <command>.",
+        );
+    }
+    // A relative model directory is resolved against the configuration file,
+    // not against the working directory.
+    const modelSource = candidate.modelSource as ProjectConfig["modelSource"] & { directory?: string };
+    if (typeof modelSource.directory === "string" && !isAbsolute(modelSource.directory)) {
+        modelSource.directory = resolve(dirname(full), modelSource.directory);
+    }
+
     // Fill in the default artifact paths, then make every path absolute
     // relative to the configuration file.
     return { ...candidate, paths: resolvePaths(absolutize(candidate.paths, dirname(full))) };
@@ -129,6 +152,9 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
     const where = (field: string) => `${source}: field "${field}"`;
     if (typeof config.projectName !== "string" || !config.projectName.trim()) {
         throw new Error(`${where("projectName")} must be a non-empty string`);
+    }
+    if (config.language !== undefined && config.language !== "typescript" && config.language !== "python") {
+        throw new Error(`${where("language")} must be "typescript" or "python"`);
     }
     for (const key of [
         "root",
@@ -142,17 +168,33 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
             throw new Error(`${where(`paths.${key}`)} must be a non-empty string`);
         }
     }
-    if (!Array.isArray(config.paths.testIdScanDirs)) {
+    if (
+        !Array.isArray(config.paths.testIdScanDirs) ||
+        config.paths.testIdScanDirs.some((dir) => typeof dir !== "string")
+    ) {
         throw new Error(`${where("paths.testIdScanDirs")} must be an array of directories`);
     }
     if (!Array.isArray(config.roles) || !config.roles.length) {
         throw new Error(`${where("roles")} must be a non-empty array`);
     }
-    for (const [name, value] of Object.entries(config.runtime ?? {})) {
-        const required = ["fixturesImport", "openImport", "stepImport", "dataImport", "pageImport", "baseFixtures"];
-        if (required.includes(name) && value === undefined) {
-            throw new Error(`${where(`runtime.${name}`)} is required`);
+    const runtime = config.runtime;
+    if (!runtime || typeof runtime !== "object") {
+        throw new Error(`${where("runtime")} must be an object`);
+    }
+    if (typeof runtime.fixturesImport !== "string" || !runtime.fixturesImport) {
+        throw new Error(`${where("runtime.fixturesImport")} must be a non-empty string`);
+    }
+    const open = runtime.openImport;
+    if (!open || typeof open.from !== "string" || !open.from || typeof open.fn !== "string" || !open.fn) {
+        throw new Error(`${where("runtime.openImport")} must provide non-empty { from, fn }`);
+    }
+    for (const key of ["stepImport", "dataImport", "pageImport"] as const) {
+        if (typeof runtime[key] !== "string" || !runtime[key]) {
+            throw new Error(`${where(`runtime.${key}`)} must be a non-empty string`);
         }
+    }
+    if (!Array.isArray(runtime.baseFixtures) || runtime.baseFixtures.some((f) => typeof f !== "string")) {
+        throw new Error(`${where("runtime.baseFixtures")} must be an array of fixture names`);
     }
     if (!config.modelSource || typeof config.modelSource.load !== "function") {
         throw new Error(`${where("modelSource")} must provide load()`);

@@ -8,3 +8,33 @@
 export { transliterate, slug, keyOf } from "./keys.js";
 export { Data, GENERATORS, createData, type DataOptions } from "./data.js";
 export { normalizeEol, sameText, diffLine } from "./text.js";
+export {
+    NotImplemented,
+    runCase,
+    type CaseData,
+    type CaseStepData,
+    type RunCaseContext,
+    type StepBody,
+} from "./step.js";
+
+import type { StepBody } from "./step.js";
+
+export interface PageRegistry {
+    actions: Map<string, StepBody>;
+    checks: Map<string, StepBody>;
+    action: (key: string, body: StepBody) => void;
+    check: (key: string, body: StepBody) => void;
+}
+
+/// Page Object registry used by the generated stubs (parity with the Python
+/// `define_page`). A project may still provide its own through `runtime.pageImport`.
+export function definePage(): PageRegistry {
+    const actions = new Map<string, StepBody>();
+    const checks = new Map<string, StepBody>();
+    return {
+        actions,
+        checks,
+        action: (key, body) => actions.set(key, body),
+        check: (key, body) => checks.set(key, body),
+    };
+}

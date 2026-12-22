@@ -157,6 +157,8 @@ export interface ModelSource {
         requirements: Map<string, RequirementRecord>;
         catalog: EpicCatalog;
         deferred: Set<string>;
+        /// Extra `Data.<name>()` generators declared by `dataGenerators`.
+        generators?: ReadonlySet<string>;
     }) => ModelSourceResult;
 }
 
@@ -193,14 +195,23 @@ export interface ProjectPaths {
 export interface ProjectRuntime {
     fixturesImport: string;
     openImport: { from: string; fn: string };
-    stepImport: string;
-    dataImport: string;
-    pageImport: string;
-    baseFixtures: string[];
+    /// Module of `runCase` / `NotImplemented` (default: the package runtime entry).
+    stepImport?: string;
+    /// Module of `Data` (default: the package runtime entry).
+    dataImport?: string;
+    /// Module of `definePage` (default: the package runtime entry).
+    pageImport?: string;
+    /// Fixtures every generated test receives (default: `["page"]`).
+    baseFixtures?: string[];
+    /// Module prefix of the generated Page Objects (default: `pagesDir` relative to `specsDir`).
+    pagesImport?: string;
 }
 
 export interface ProjectConfig {
     projectName: string;
+    /// Target test stack. TypeScript projects use the Node CLI (`atf`);
+    /// Python projects use the Python package (`pip install ai-autotest-framework`).
+    language?: "typescript" | "python";
     paths: ProjectPaths;
     roles: RoleConfig[];
     /// Role conventions of the requirement documents: the keyword that means

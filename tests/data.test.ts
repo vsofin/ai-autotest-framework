@@ -91,16 +91,19 @@ test("runtime entry exposes explicit runtime exports without parser/AST dependen
     assert.deepEqual(keys, [
         "Data",
         "GENERATORS",
+        "NotImplemented",
         "createData",
+        "definePage",
         "diffLine",
         "keyOf",
         "normalizeEol",
+        "runCase",
         "sameText",
         "slug",
         "transliterate",
     ]);
 
-    for (const rel of ["../src/runtime.ts", "../src/keys.ts", "../src/data.ts", "../src/text.ts"]) {
+    for (const rel of ["../src/runtime.ts", "../src/step.ts", "../src/keys.ts", "../src/data.ts", "../src/text.ts"]) {
         const source = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
         assert.doesNotMatch(source, /from\s+["']typescript["']/, rel);
         assert.doesNotMatch(source, /from\s+["']node:fs["']/, rel);

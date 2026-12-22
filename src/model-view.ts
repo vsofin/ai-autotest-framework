@@ -142,7 +142,12 @@ export function loadModel(
                   deferred,
                   generators: config.dataGenerators ? new Set(config.dataGenerators) : undefined,
               })
-            : config.modelSource.load({ requirements, catalog, deferred });
+            : config.modelSource.load({
+                  requirements,
+                  catalog,
+                  deferred,
+                  generators: config.dataGenerators ? new Set(config.dataGenerators) : undefined,
+              });
 
     // Stable order of tables (by sheet → id) and cases (by table → num).
     const sheetOrder = config.roles.map((role) => role.sheet);

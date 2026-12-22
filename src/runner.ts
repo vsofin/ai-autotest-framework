@@ -210,7 +210,12 @@ export function runCoreCheck(
     const baseline = config.paths.baseline ? readBaseline(config.paths.baseline) : null;
     const obligationsBaseline = baseline?.completeness?.obligationsUncovered;
 
-    const loaded = config.modelSource.load({ requirements, catalog, deferred });
+    const loaded = config.modelSource.load({
+        requirements,
+        catalog,
+        deferred,
+        generators: config.dataGenerators ? new Set(config.dataGenerators) : undefined,
+    });
     problems.push(...loaded.problems);
     const model = loaded.model;
 
@@ -239,7 +244,13 @@ export function runCoreCheck(
 
     const unitRefs = config.app.scanUnitRequirementRefs?.() ?? new Map();
     const appRoutes = config.app.extractRoutes();
+    if (!Array.isArray(appRoutes)) {
+        throw new Error("app.extractRoutes() must return an array of routes");
+    }
     const appTestIds = config.app.extractTestIds();
+    if (!(appTestIds instanceof Map)) {
+        throw new Error("app.extractTestIds() must return a Map of data-testid -> files");
+    }
     const usedTestIds = extractUsedTestIds(config.paths.testIdScanDirs);
     const testIdPolicy = config.paths.testidAllowlist
         ? readTestIdPolicy(config.paths.testidAllowlist)
@@ -279,23 +290,33 @@ export function runCoreCheck(
         }
 
         let autoCases = 0;
+        const seen = new Set<string>();
         for (const tc of cases) {
             const page = pages.get(tc.table);
             let caseOk = Boolean(page);
             for (const step of tc.steps) {
-                if (page?.actions.get(keyOf(step))?.status !== "implemented") caseOk = false;
+                const actionKey = keyOf(step);
+                const actionInfo = page?.actions.get(actionKey);
+                if (!actionInfo || actionInfo.status !== "implemented") {
+                    caseOk = false;
+                    seen.add(`${code}: Page Object action is not implemented (${tc.table}:${actionKey})`);
+                }
                 for (const exp of step.expects) {
-                    const info = page?.checks.get(keyOf(exp));
-                    if (!info || info.status === "stub") caseOk = false;
-                    else if (info.status === "weak") {
+                    const checkKey = keyOf(exp);
+                    const info = page?.checks.get(checkKey);
+                    if (!info || info.status === "stub") {
+                        caseOk = false;
+                        seen.add(`${code}: Page Object check is not implemented (${tc.table}:${checkKey})`);
+                    } else if (info.status === "weak") {
                         caseOk = false;
                         weakChecks += 1;
-                        problems.push(`${code}: weak check without a real expect (${tc.table}:${keyOf(exp)})`);
+                        seen.add(`${code}: weak check without a real expect (${tc.table}:${checkKey})`);
                     }
                 }
             }
             if (caseOk) autoCases += 1;
         }
+        for (const message of seen) problems.push(message);
         if (autoCases === cases.length) automatedFull += 1;
 
         // Requirement role ↔ case roles.

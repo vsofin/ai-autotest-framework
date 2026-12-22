@@ -496,11 +496,21 @@ export function createTextModelSource(
     dir: string,
     { generators }: { generators?: ReadonlySet<string> } = {},
 ): ModelSource {
-    return {
+    // `directory` is public so `loadConfig` can resolve a relative path against
+    // the configuration file, exactly like the Python package does.
+    const source: ModelSource & { directory: string; generators?: ReadonlySet<string> } = {
         kind: "text",
-        load: ({ requirements, catalog, deferred }) =>
-            loadTextModelDir(dir, { requirements, catalog, deferred, generators }),
+        directory: dir,
+        generators,
+        load: (ctx) =>
+            loadTextModelDir(source.directory, {
+                requirements: ctx.requirements,
+                catalog: ctx.catalog,
+                deferred: ctx.deferred,
+                generators: ctx.generators ?? source.generators,
+            }),
     };
+    return source;
 }
 
 /// Serialize a table and its cases from `TestModel` into compact `*.model.md`.

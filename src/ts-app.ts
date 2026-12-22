@@ -42,7 +42,7 @@ export function extractTsTestIds(
 ): Map<string, string[]> {
     const map = new Map<string, string[]>();
     const record = (id: string, rel: string) => {
-        if (!/^[a-z0-9-]+$/.test(id)) return;
+        if (!/^[A-Za-z0-9_.:-]+$/.test(id)) return;
         const list = map.get(id) ?? [];
         if (!list.includes(rel)) list.push(rel);
         map.set(id, list);
@@ -154,7 +154,7 @@ export function extractFileRouterRoutes(routesDir: string): string[] {
                 walk(full, nextSegments);
                 continue;
             }
-            if (/^(?:page|\+page)\.(?:tsx|ts|jsx|js|svelte)$/.test(entry.name)) {
+            if (/^(?:page|\+page)\.(?:tsx|ts|jsx|js|svelte|vue)$/.test(entry.name)) {
                 const raw = `/${segments.join("/")}`;
                 routes.add(normalizeRoute(raw));
             }

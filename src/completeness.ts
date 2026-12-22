@@ -299,6 +299,13 @@ export function analyzeCompleteness({
             issues.push(`weak checks without expect(): ${list.join(", ")}`);
             hardDefects.push(`${code}: weak checks without expect() (${list.join(", ")})`);
         }
+        if (stubCases.length > 0) {
+            const text = `${code}: Page Object stubs in cases: ${stubCases
+                .map((stub) => `${stub.tc} (${stub.keys.join(", ")})`)
+                .join("; ")}`;
+            issues.push(text);
+            hardDefects.push(text);
+        }
         if (casesWithoutExpects.length > 0) {
             issues.push(`cases without expectations (Expected Result): ${casesWithoutExpects.join(", ")}`);
             hardDefects.push(`${code}: cases without Expected Result (${casesWithoutExpects.join(", ")})`);

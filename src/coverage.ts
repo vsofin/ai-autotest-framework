@@ -17,9 +17,7 @@ import { readAllureResults } from "./results.js";
 import { parseCliOptions } from "./cli-options.js";
 import type { ProjectConfig } from "./types.js";
 import { readPageText } from "./model-view.js";
-
-/// The body of a Page-function stub: the generator writes it this way.
-const STUB = "throw new NotImplemented";
+import { analyzePageObject } from "./page-ast.js";
 
 export interface PageKeys {
     action: Set<string>;
@@ -51,15 +49,18 @@ export function readModelJson(path: string): any | null {
 }
 
 /// Implemented keys of a Page Objects file: `{ action: Set, check: Set }`.
+///
+/// Uses the same AST analyzer as the gate, so any quote style is recognized and
+/// a stub or a weak check is never reported as automated.
 export function implementedKeys(text: string): PageKeys {
+    const analysis = analyzePageObject(text);
     const action = new Set<string>();
     const check = new Set<string>();
-    for (const segment of text.split(/^(?=action\(|check\()/m)) {
-        const match = /^(action|check)\("((?:[^"\\]|\\.)*)"/.exec(segment);
-        if (!match) continue;
-        if (segment.includes(STUB)) continue;
-        const key = match[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-        (match[1] === "action" ? action : check).add(key);
+    for (const [key, info] of analysis.actions) {
+        if (info.status === "implemented") action.add(key);
+    }
+    for (const [key, info] of analysis.checks) {
+        if (info.status === "implemented") check.add(key);
     }
     return { action, check };
 }
@@ -311,7 +312,16 @@ export function coverageCommand(config: ProjectConfig, argv: readonly string[]):
         if (uncovered.length) console.log(`Without a case in the model: ${uncovered.map((row) => row.code).join(", ")}`);
     }
 
-    const min = Number(options.get("min") ?? 0);
+    const minRaw = options.get("min");
+    let min = 0;
+    if (minRaw !== undefined) {
+        const parsed = typeof minRaw === "string" ? Number(minRaw) : Number.NaN;
+        if (!Number.isFinite(parsed)) {
+            console.error("coverage: --min must be a number");
+            return 2;
+        }
+        min = parsed;
+    }
     const show = options.get("req");
     if (show) {
         for (const code of String(show).split(",")) {

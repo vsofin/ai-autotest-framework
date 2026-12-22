@@ -4,11 +4,13 @@
 // the project config, without hardcoding any specific project.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
+
+import ts from "typescript";
 
 import { keyOf, slug } from "./keys.js";
 import { sameText } from "./text.js";
-import { readPageModuleText } from "./page-ast.js";
+import { analyzePageObject, readPageModuleText } from "./page-ast.js";
 import { isDataCall } from "./text-model.js";
 import type { ModelCase, ModelTable, ProjectConfig, TestModel } from "./types.js";
 
@@ -48,8 +50,88 @@ function resolveFixtureForRoles(roles: readonly string[], config: ProjectConfig)
     return config.roles[0]?.fixture ?? "guest";
 }
 
+/// Runtime defaults shared with the Python package.
+export const RUNTIME_DEFAULTS = {
+    stepImport: "ai-autotest-framework/runtime",
+    dataImport: "ai-autotest-framework/runtime",
+    pageImport: "ai-autotest-framework/runtime",
+    baseFixtures: ["page"],
+} as const;
+
+export function resolveRuntime(config: ProjectConfig): {
+    fixturesImport: string;
+    openImport: { from: string; fn: string };
+    stepImport: string;
+    dataImport: string;
+    pageImport: string;
+    baseFixtures: string[];
+    pagesImport?: string;
+} {
+    const runtime = (config.runtime ?? {}) as ProjectConfig["runtime"];
+    return {
+        fixturesImport: runtime.fixturesImport,
+        openImport: runtime.openImport,
+        stepImport: runtime.stepImport ?? RUNTIME_DEFAULTS.stepImport,
+        dataImport: runtime.dataImport ?? RUNTIME_DEFAULTS.dataImport,
+        pageImport: runtime.pageImport ?? RUNTIME_DEFAULTS.pageImport,
+        baseFixtures: runtime.baseFixtures ?? [...RUNTIME_DEFAULTS.baseFixtures],
+        pagesImport: runtime.pagesImport,
+    };
+}
+
+/// Context keys that `runCase` reserves. A fixture with one of these names is
+/// passed under a `base<Name>` alias, so the generated object literal never
+/// repeats a property (duplicate keys are a TypeScript error).
+const RESERVED_CONTEXT_KEYS = new Set(["actions", "checks", "page", "step"]);
+
+function contextEntry(fixture: string): string {
+    if (!RESERVED_CONTEXT_KEYS.has(fixture)) return fixture;
+    return `base${fixture.charAt(0).toUpperCase()}${fixture.slice(1)}: ${fixture}`;
+}
+
+/// Context entries of the generated `runCase` call, guarded against duplicates.
+function contextEntriesFor(fixtures: readonly string[]): string[] {
+    const entries = fixtures.map(contextEntry);
+    const keys = [
+        "actions",
+        "checks",
+        "page",
+        ...entries.map((entry) => entry.split(":")[0].trim()),
+        "step",
+    ];
+    const seen = new Set<string>();
+    for (const key of keys) {
+        if (seen.has(key)) {
+            throw new Error(
+                `atf: the generated spec would repeat the context key "${key}". Rename the fixture in the project configuration.`,
+            );
+        }
+        seen.add(key);
+    }
+    return entries;
+}
+
+/// Module specifier of the Page Object module of a table: the configured
+/// `runtime.pagesImport` prefix, otherwise the path of `pagesDir` relative to
+/// `specsDir`.
+function pagesImportSpecifier(config: ProjectConfig, tableId: string): string {
+    const prefix = (config.runtime as { pagesImport?: string } | undefined)?.pagesImport;
+    if (typeof prefix === "string" && prefix.trim()) {
+        return `${prefix.trim().replace(/\.+$/, "")}.${tableId}`;
+    }
+    const specsDir = config.paths?.specsDir;
+    const pagesDir = config.paths?.pagesDir;
+    if (typeof specsDir === "string" && typeof pagesDir === "string" && specsDir && pagesDir) {
+        const rel = relative(specsDir, pagesDir).split(sep).join("/");
+        const normalized = rel.startsWith(".") ? rel : `./${rel}`;
+        return `${normalized}/${tableId}`;
+    }
+    return `../pages/${tableId}`;
+}
+
 /// Generate the Playwright spec text for one model table.
 export function renderSpec(table: ModelTable, cases: readonly ModelCase[], config: ProjectConfig): string {
+    const runtime = resolveRuntime(config);
     const usesData = cases.some(caseUsesDataGenerator);
     const staticUrls = (table.states ?? [])
         .map((st) => st.url)
@@ -61,25 +143,28 @@ export function renderSpec(table: ModelTable, cases: readonly ModelCase[], confi
     }
     lines.push(
         "",
-        `import { test } from ${escapeString(config.runtime.fixturesImport)};`,
+        `import { test } from ${escapeString(runtime.fixturesImport)};`,
         'import * as allure from "allure-js-commons";',
         "",
-        `import { actions, checks } from "../pages/${table.id}";`,
-        `import { runCase } from ${escapeString(config.runtime.stepImport)};`,
+        `import { actions, checks } from ${escapeString(pagesImportSpecifier(config, table.id))};`,
+        `import { runCase } from ${escapeString(runtime.stepImport)};`,
     );
     if (staticUrls.length) {
         lines.push(
-            `import { ${config.runtime.openImport.fn} } from ${escapeString(config.runtime.openImport.from)};`,
+            `import { ${runtime.openImport.fn} } from ${escapeString(runtime.openImport.from)};`,
         );
     }
     if (usesData) {
-        lines.push(`import { Data } from ${escapeString(config.runtime.dataImport)};`);
+        lines.push(`import { Data } from ${escapeString(runtime.dataImport)};`);
     }
     lines.push("", `test.describe(${escapeString(table.id)}, () => {`);
 
     for (const item of [...cases].sort((a, b) => a.num - b.num)) {
         const primary = resolveFixtureForRoles(item.roles.length ? item.roles : table.roles, config);
-        const fixtures = [...config.runtime.baseFixtures, primary];
+        const fixtures = [...new Set([...runtime.baseFixtures, primary])];
+        // A role fixture exposes `page`; a bare Playwright page fixture does not.
+        const pageExpr = `${primary}.page ?? ${primary}`;
+        const contextEntries = contextEntriesFor(fixtures);
         const tags = [
             `@${table.id}`,
             ...item.reqs.map((r) => `@${r}`),
@@ -122,11 +207,12 @@ export function renderSpec(table: ModelTable, cases: readonly ModelCase[], confi
 
         if (staticUrls.length) {
             lines.push(`        for (const url of ${JSON.stringify(staticUrls)}) {`);
-            lines.push(`            await ${config.runtime.openImport.fn}(${primary}.page, url);`);
+            lines.push(`            await ${runtime.openImport.fn}(${pageExpr}, url);`);
             lines.push("        }");
         }
         lines.push(
-            `        await runCase(data, { actions, checks, page: ${primary}.page, ${fixtures.join(", ")} });`,
+            `        await runCase(data, { actions, checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ` +
+                "step: (name, body) => allure.step(name, body) });",
         );
         lines.push("    });", "");
     }
@@ -135,15 +221,14 @@ export function renderSpec(table: ModelTable, cases: readonly ModelCase[], confi
     return lines.join("\n");
 }
 
-/// Extract all `action(...)` and `check(...)` keys declared in the Page Object text.
+
+/// Keys of all action(...) and check(...) registrations declared in a Page
+/// Object module. Read from the TypeScript AST through the same analyzer the
+/// gate uses, so any quote style and indentation is recognized and a call on
+/// another object (page.check("#terms")) is never mistaken for a registration.
 export function declaredPageKeys(sourceText: string): { action: Set<string>; check: Set<string> } {
-    const action = new Set<string>();
-    const check = new Set<string>();
-    for (const match of sourceText.matchAll(/^(action|check)\("((?:[^"\\]|\\.)*)"/gm)) {
-        const key = match[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-        (match[1] === "action" ? action : check).add(key);
-    }
-    return { action, check };
+    const analysis = analyzePageObject(sourceText);
+    return { action: new Set(analysis.actions.keys()), check: new Set(analysis.checks.keys()) };
 }
 
 /// Expected action and check keys for a model table.
@@ -168,11 +253,12 @@ export function expectedTableKeys(cases: readonly ModelCase[]): {
 
 /// Generate the initial Page Object file with all `NotImplemented` stubs.
 export function renderPageStub(table: ModelTable, cases: readonly ModelCase[], config: ProjectConfig): string {
+    const runtime = resolveRuntime(config);
     const { actions, checks } = expectedTableKeys(cases);
     const lines: string[] = [
         PAGE_HEADER(table.id),
-        `import { NotImplemented } from ${escapeString(config.runtime.stepImport)};`,
-        `import { definePage } from ${escapeString(config.runtime.pageImport)};`,
+        `import { NotImplemented } from ${escapeString(runtime.stepImport)};`,
+        `import { definePage } from ${escapeString(runtime.pageImport)};`,
         "",
         "export const { actions, checks, action, check } = definePage();",
         "",
