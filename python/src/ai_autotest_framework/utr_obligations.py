@@ -256,18 +256,21 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
             found_negative = True
             obligations.append({"kind": "negative", "cue": match.group(0).strip(), "covered": False})
 
-    boundary_spans: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for raw in boundary_patterns:
         pattern = _as_pattern(raw)
         for match in pattern.finditer(text):
-            start, end = match.start(), match.end()
-            cue = match.group(0).strip()
-            if any(start >= span["start"] and end <= span["end"] for span in boundary_spans):
-                continue
-            if any(span["cue"].lower() == cue.lower() for span in boundary_spans):
-                continue
-            boundary_spans.append({"start": start, "end": end, "cue": cue})
-    boundary_spans.sort(key=lambda span: span["start"])
+            candidates.append({"start": match.start(), "end": match.end(), "cue": match.group(0).strip()})
+    # Longest match wins at the same start; partial overlaps ("at most 5" vs
+    # "5 items") merge into one obligation.
+    candidates.sort(key=lambda span: (span["start"], -span["end"]))
+    boundary_spans: list[dict[str, Any]] = []
+    for candidate in candidates:
+        if any(candidate["start"] < span["end"] and candidate["end"] > span["start"] for span in boundary_spans):
+            continue
+        if any(span["cue"].lower() == candidate["cue"].lower() for span in boundary_spans):
+            continue
+        boundary_spans.append(candidate)
     for span in boundary_spans:
         obligations.append({"kind": "boundary", "cue": span["cue"], "covered": False})
 

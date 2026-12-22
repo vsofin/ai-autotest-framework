@@ -79,13 +79,18 @@ function isTrivialExpect(chain: { expectCall: ts.CallExpression; matcher: string
     return false;
 }
 
-function isHelperAssertionCallee(expr: ts.Expression): boolean {
+/// Real assertion entry points: node `assert` and the `expect*` helpers of the
+/// runtime. Other `expect*`/`assert*` names are ordinary module helpers resolved
+/// by their bodies.
+const KNOWN_ASSERTION_HELPERS = new Set(["expectText", "expectCount", "expectVisible"]);
+
+function isKnownAssertionCallee(expr: ts.Expression): boolean {
     if (ts.isIdentifier(expr)) {
-        return expr.text === "assert" || /^(?:expect|assert)[A-Z]/.test(expr.text);
+        return expr.text === "assert" || KNOWN_ASSERTION_HELPERS.has(expr.text);
     }
     if (ts.isPropertyAccessExpression(expr)) {
         if (ts.isIdentifier(expr.expression) && expr.expression.text === "assert") return true;
-        return isHelperAssertionCallee(expr.expression);
+        return isKnownAssertionCallee(expr.expression);
     }
     return false;
 }
@@ -117,6 +122,7 @@ function inspectBody(node: ts.Node): {
     const testIds = new Set<string>();
 
     const visit = (n: ts.Node) => {
+        if (n !== node && ts.isFunctionLike(n)) return;
         if (ts.isCallExpression(n)) {
             const chain = unwrapExpectChain(n.expression);
             if (chain) {
@@ -125,7 +131,7 @@ function inspectBody(node: ts.Node): {
                 for (const arg of n.arguments) visit(arg);
                 return;
             }
-            if (isHelperAssertionCallee(n.expression)) {
+            if (isKnownAssertionCallee(n.expression)) {
                 directAssertions += 1;
             } else if (ts.isIdentifier(n.expression) && n.expression.text !== "expect") {
                 calledIdentifiers.add(n.expression.text);

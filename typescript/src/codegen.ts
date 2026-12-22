@@ -263,15 +263,15 @@ export function renderPageStub(table: ModelTable, cases: readonly ModelCase[], c
         "export const { actions, checks, action, check } = definePage();",
         "",
     ];
-    for (const [key, text] of actions) {
+    for (const key of actions.keys()) {
         lines.push(
-            `action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(text)}); });`,
+            `action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
         );
     }
     if (actions.size && checks.size) lines.push("");
-    for (const [key, text] of checks) {
+    for (const key of checks.keys()) {
         lines.push(
-            `check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(text)}); });`,
+            `check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
         );
     }
     lines.push("");
@@ -302,17 +302,17 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
             const declared = declaredPageKeys(fullText);
             const expected = expectedTableKeys(cases);
             const additions: string[] = [];
-            for (const [key, text] of expected.actions) {
+            for (const key of expected.actions.keys()) {
                 if (!declared.action.has(key)) {
                     additions.push(
-                        `action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(text)}); });`,
+                        `action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
                     );
                 }
             }
-            for (const [key, text] of expected.checks) {
+            for (const key of expected.checks.keys()) {
                 if (!declared.check.has(key)) {
                     additions.push(
-                        `check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(text)}); });`,
+                        `check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
                     );
                 }
             }

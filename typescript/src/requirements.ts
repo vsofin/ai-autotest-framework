@@ -72,7 +72,13 @@ export function readRequirementDocuments(
             const requirements: RequirementRecord[] = [];
             let title = entry.name.replace(/\.md$/, "");
             let section = "";
+            let inFence = false;
             for (const line of markdown.split(/\r?\n/)) {
+                if (/^\s*(?:```|~~~)/.test(line)) {
+                    inFence = !inFence;
+                    continue;
+                }
+                if (inFence) continue;
                 if (line.startsWith("# ") && title === entry.name.replace(/\.md$/, "")) {
                     title = line.slice(2).trim();
                     continue;

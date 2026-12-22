@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { renderSpec } from "../src/codegen.js";
+import { notImplementedKeys } from "../src/results.js";
 import { NotImplemented, runCase } from "../src/step.js";
 
 test("runCase invokes actions and checks without a step callback", async () => {
@@ -116,4 +117,57 @@ test("renderSpec passes allure.step callback to runCase", () => {
         },
     );
     assert.match(spec, /step: \(name, body\) => allure\.step\(name, body\)/);
+});
+
+test("a missing page function carries the step key in the error message", async () => {
+    await assert.rejects(
+        () =>
+            runCase(
+                {
+                    steps: [
+                        {
+                            text: "open page, then click",
+                            data: null,
+                            expects: [],
+                        },
+                    ],
+                },
+                { actions: new Map(), checks: new Map() },
+            ),
+        (error: unknown) => {
+            assert.ok(error instanceof NotImplemented);
+            assert.equal(error.message, "not implemented: open-page-then-click");
+            return true;
+        },
+    );
+    assert.deepEqual(
+        notImplementedKeys({ statusDetails: { message: "not implemented: open-page-then-click" } }),
+        ["open-page-then-click"],
+    );
+});
+
+test("a missing check carries the expectation key in the error message", async () => {
+    await assert.rejects(
+        () =>
+            runCase(
+                {
+                    steps: [
+                        {
+                            text: "open page",
+                            data: null,
+                            expects: [{ text: "dashboard, visible" }],
+                        },
+                    ],
+                },
+                {
+                    actions: new Map([["open-page", async () => {}]]),
+                    checks: new Map(),
+                },
+            ),
+        (error: unknown) => {
+            assert.ok(error instanceof NotImplemented);
+            assert.equal(error.message, "not implemented: dashboard-visible");
+            return true;
+        },
+    );
 });

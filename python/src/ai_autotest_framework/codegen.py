@@ -239,11 +239,12 @@ def _fn_name(prefix: str, key: str, index: int) -> str:
     return f"_{prefix}_{cleaned}_{index}"
 
 
-def _render_stub(prefix: str, key: str, text: str, index: int) -> str:
+def _render_stub(prefix: str, key: str, index: int) -> str:
+    message = _escape(f"not implemented: {key}")
     return (
         f"@{prefix}({_escape(key)})\n"
         f"def {_fn_name(prefix, key, index)}(ctx, data=None):\n"
-        f"    raise NotImplementedError({_escape(text)})\n"
+        f"    raise NotImplementedError({message})\n"
     )
 
 
@@ -259,13 +260,13 @@ def render_page_stub(table: dict[str, Any], cases: list[dict[str, Any]], config:
         "",
     ]
     index = 0
-    for key, text in expected["actions"].items():
+    for key in expected["actions"]:
         index += 1
-        lines.append(_render_stub("action", key, text, index).rstrip("\n"))
+        lines.append(_render_stub("action", key, index).rstrip("\n"))
         lines.append("")
-    for key, text in expected["checks"].items():
+    for key in expected["checks"]:
         index += 1
-        lines.append(_render_stub("check", key, text, index).rstrip("\n"))
+        lines.append(_render_stub("check", key, index).rstrip("\n"))
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -296,14 +297,14 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
             expected = expected_table_keys(cases)
             additions: list[str] = []
             index = 0
-            for key, text in expected["actions"].items():
+            for key in expected["actions"]:
                 if key not in declared["action"]:
                     index += 1
-                    additions.append(_render_stub("action", key, text, index))
-            for key, text in expected["checks"].items():
+                    additions.append(_render_stub("action", key, index))
+            for key in expected["checks"]:
                 if key not in declared["check"]:
                     index += 1
-                    additions.append(_render_stub("check", key, text, index))
+                    additions.append(_render_stub("check", key, index))
             if additions:
                 current = page_path.read_text(encoding="utf-8").rstrip()
                 page_path.write_text(current + "\n\n" + "\n".join(additions) + "\n", encoding="utf-8", newline="\n")

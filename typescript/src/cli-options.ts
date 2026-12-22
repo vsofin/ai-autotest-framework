@@ -1,14 +1,41 @@
-// Shared CLI utilities: parsing `--flag` and `--name=value`.
+// Shared CLI utilities: parsing `--flag`, `--name=value` and `--name value`.
 
 export type CliOptionValue = string | boolean;
 export type CliOptions = Map<string, CliOptionValue>;
 
-/// Parse `--flag` and `--name=value` arguments into an options map.
+/// Flags that never take a separate value argument (`--json path` keeps `json` a flag).
+const VALUELESS_FLAGS = new Set([
+    "no-write",
+    "text",
+    "json",
+    "no-verify",
+    "static",
+    "next",
+    "check",
+    "strict",
+    "warnings-as-errors",
+]);
+
+/// Parse `--flag`, `--name=value` and `--name value` arguments into an options map.
 export function parseCliOptions(argv: readonly string[]): CliOptions {
     const options: CliOptions = new Map();
-    for (const arg of argv) {
-        const match = /^--([^=]+)(?:=(.*))?$/.exec(arg);
-        if (match) options.set(match[1], match[2] ?? true);
+    for (let index = 0; index < argv.length; index += 1) {
+        const match = /^--([^=]+)(?:=(.*))?$/.exec(argv[index]);
+        if (!match) continue;
+        const name = match[1];
+        const inline = match[2];
+        if (inline !== undefined) {
+            options.set(name, inline);
+        } else if (
+            !VALUELESS_FLAGS.has(name) &&
+            index + 1 < argv.length &&
+            !argv[index + 1].startsWith("--")
+        ) {
+            options.set(name, argv[index + 1]);
+            index += 1;
+        } else {
+            options.set(name, true);
+        }
     }
     return options;
 }

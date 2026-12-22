@@ -1,4 +1,4 @@
-"""Shared CLI utilities: parsing `--flag` and `--name=value`."""
+"""Shared CLI utilities: parsing `--flag`, `--name=value` and `--name value`."""
 
 from __future__ import annotations
 
@@ -6,13 +6,38 @@ import re
 
 CliOptions = dict[str, str | bool]
 
+# Flags that never take a separate value argument (`--json path` keeps `json` a flag).
+_VALUELESS_FLAGS = {
+    "no-write",
+    "text",
+    "json",
+    "no-verify",
+    "static",
+    "next",
+    "check",
+    "strict",
+    "warnings-as-errors",
+}
+
 
 def parse_cli_options(argv: list[str]) -> CliOptions:
     options: CliOptions = {}
-    for arg in argv:
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        index += 1
         match = re.match(r"^--([^=]+)(?:=(.*))?$", arg)
-        if match:
-            options[match.group(1)] = match.group(2) if match.group(2) is not None else True
+        if not match:
+            continue
+        name = match.group(1)
+        inline = match.group(2)
+        if inline is not None:
+            options[name] = inline
+        elif index < len(argv) and name not in _VALUELESS_FLAGS and not argv[index].startswith("--"):
+            options[name] = argv[index]
+            index += 1
+        else:
+            options[name] = True
     return options
 
 

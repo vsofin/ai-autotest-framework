@@ -113,8 +113,6 @@ def _resolve_config_file(argv: list[str], explicit: str | None) -> str | None:
 def _run_parse(config: dict[str, Any], argv: list[str]) -> int:
     options = parse_cli_options(argv)
     loaded = load_model(config)
-    if not options.get("no-write"):
-        write_model_json(loaded["model"], config["paths"]["modelJson"])
     print(format_summary(loaded["model"], loaded["problems"], loaded["coverage"]))
     if loaded["problems"]:
         print(
@@ -122,6 +120,10 @@ def _run_parse(config: dict[str, Any], argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
+    if options.get("no-write") is True:
+        print("Model not written (--no-write).")
+        return 0
+    write_model_json(loaded["model"], config["paths"]["modelJson"])
     print(f"Model written: {config['paths']['modelJson']}")
     return 0
 
@@ -172,15 +174,17 @@ def _run_check(config: dict[str, Any], argv: list[str]) -> int:
     options = parse_cli_options(argv)
     result = run_core_check(config, verify_code=options.get("no-verify") is not True)
     s = result["summary"]
-    print(
+    summary = (
         f"Check: active UI {s['uiActive']}, fully automated {s['automatedFull']}, "
         f"weak checks {s['weakChecks']}, overloaded cases {s['overloadedCases']}, "
         f"obligations {s['obligationsCovered']}/{s['obligationsTotal']}, "
         f"redundant cases {len(s['optimal']['redundant'])}, gaps {len(s['optimal']['gaps'])}."
     )
     if options.get("json") is True:
+        print(summary, file=sys.stderr)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
+        print(summary)
         for warning in result["warnings"]:
             print(f"  warning: {warning}", file=sys.stderr)
         for problem in result["problems"]:

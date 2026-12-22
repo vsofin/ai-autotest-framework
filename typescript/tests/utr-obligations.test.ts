@@ -69,3 +69,18 @@ test("custom patterns replace the defaults for another language", () => {
     assert.equal(obligations.length, 1);
     assert.equal(obligations[0].kind, "negative");
 });
+
+test("partially overlapping boundary cues merge into one obligation", () => {
+    const obligations = extractObligations("The list shows at most 5 items.");
+    const cues = obligations.filter((item) => item.kind === "boundary").map((item) => item.cue);
+    assert.deepEqual(cues, ["at most 5"]);
+});
+
+test("global signal patterns stay stable across repeated calls", () => {
+    const [obligation] = extractObligations("A guest cannot open the admin page.");
+    assert.ok(obligation);
+    const config = { negativeSignalPattern: /denied\b/gi };
+    for (let i = 0; i < 3; i += 1) {
+        assert.equal(obligationSignal(obligation, "access denied", config), true);
+    }
+});

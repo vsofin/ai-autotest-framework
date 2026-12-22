@@ -185,14 +185,16 @@ async function main(argv: readonly string[]): Promise<number> {
 function runParse(config: ProjectConfig, argv: readonly string[]): number {
     const options = parseCliOptions(argv);
     const loaded = loadModel(config);
-    if (!options.get("no-write")) {
-        writeModelJson(loaded.model, config.paths.modelJson as string);
-    }
     console.log(formatSummary(loaded.model, loaded.problems, loaded.coverage));
     if (loaded.problems.length) {
         console.error(`Parse problems: ${loaded.problems.length}. Fix the model and run \`atf parse\` again.`);
         return 1;
     }
+    if (options.get("no-write") === true) {
+        console.log("Model not written (--no-write).");
+        return 0;
+    }
+    writeModelJson(loaded.model, config.paths.modelJson as string);
     console.log(`Model written: ${config.paths.modelJson}`);
     return 0;
 }
@@ -245,15 +247,16 @@ function runCheck(config: ProjectConfig, argv: readonly string[]): number {
     const options = parseCliOptions(argv);
     const result = runCoreCheck(config, { verifyCode: options.get("no-verify") !== true });
     const s = result.summary;
-    console.log(
+    const summary =
         `Check: active UI ${s.uiActive}, fully automated ${s.automatedFull}, ` +
-            `weak checks ${s.weakChecks}, overloaded cases ${s.overloadedCases}, ` +
-            `obligations ${s.obligationsCovered}/${s.obligationsTotal}, ` +
-            `redundant cases ${s.optimal.redundant.length}, gaps ${s.optimal.gaps.length}.`,
-    );
+        `weak checks ${s.weakChecks}, overloaded cases ${s.overloadedCases}, ` +
+        `obligations ${s.obligationsCovered}/${s.obligationsTotal}, ` +
+        `redundant cases ${s.optimal.redundant.length}, gaps ${s.optimal.gaps.length}.`;
     if (options.get("json") === true) {
+        console.error(summary);
         console.log(JSON.stringify(result, null, 2));
     } else {
+        console.log(summary);
         for (const warning of result.warnings) console.warn(`  warning: ${warning}`);
         for (const problem of result.problems) console.error(`  problem: ${problem}`);
     }

@@ -7,8 +7,8 @@
 import { slug } from "./keys.js";
 
 export class NotImplemented extends Error {
-    constructor(step: string) {
-        super(`not implemented: ${step}`);
+    constructor(key: string) {
+        super(`not implemented: ${key}`);
         this.name = "NotImplemented";
     }
 }
@@ -59,14 +59,14 @@ export async function runCase(data: CaseData, context: RunCaseContext): Promise<
     for (const modelStep of data.steps ?? []) {
         const key = modelStep.id ?? slug(modelStep.text);
         const action = actions.get(key);
-        if (!action) throw new NotImplemented(modelStep.text);
+        if (!action) throw new NotImplemented(key);
         await runStep(modelStep.text, async () => {
             await action(pageContext, modelStep.data);
         });
         for (const expectation of modelStep.expects ?? []) {
             const checkKey = expectation.id ?? slug(expectation.text);
             const check = checks.get(checkKey);
-            if (!check) throw new NotImplemented(expectation.text);
+            if (!check) throw new NotImplemented(checkKey);
             await runStep(expectation.text, async () => {
                 await check(pageContext, expectation.data ?? null);
             });

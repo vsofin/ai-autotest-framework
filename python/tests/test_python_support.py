@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from ai_autotest_framework import (
@@ -27,11 +28,12 @@ def test_resolve_paths_defaults():
             "testIdScanDirs": [],
         }
     )
-    assert paths["modelDir"] == "/project/e2e/model/tables"
-    assert paths["modelJson"] == "/project/e2e/model/model.json"
-    assert paths["deferred"] == "/project/e2e/model/deferred.json"
-    assert paths["allureDir"] == "/project/e2e/allure-results"
-    assert paths["resultsJson"] == "/project/e2e/model/results.json"
+    model = os.path.join("/project/e2e", "model")
+    assert paths["modelDir"] == os.path.join(model, "tables")
+    assert paths["modelJson"] == os.path.join(model, "model.json")
+    assert paths["deferred"] == os.path.join(model, "deferred.json")
+    assert paths["allureDir"] == os.path.join("/project/e2e", "allure-results")
+    assert paths["resultsJson"] == os.path.join(model, "results.json")
 
 
 def test_analyze_page_object_decorators_and_stubs():

@@ -5,7 +5,13 @@ import { join } from "node:path";
 import test from "node:test";
 import ts from "typescript";
 
-import { declaredPageKeys, renderSpec, verifyGeneratedFiles, writeGeneratedFiles } from "../src/codegen.js";
+import {
+    declaredPageKeys,
+    renderPageStub,
+    renderSpec,
+    verifyGeneratedFiles,
+    writeGeneratedFiles,
+} from "../src/codegen.js";
 import type {
     ModelCase,
     ModelTable,
@@ -201,4 +207,16 @@ test("writeGeneratedFiles keeps an implementation declared with single quotes", 
     assert.deepEqual(written, [join(specsDir, "auth.login.spec.ts")]);
     assert.equal(readFileSync(pagePath, "utf8"), pageSource);
     assert.deepEqual(verifyGeneratedFiles(model, config), []);
+});
+
+test("a generated Page Object stub passes the function key to NotImplemented", () => {
+    const stub = renderPageStub(table, cases, makeConfig());
+    assert.ok(
+        stub.includes('action("open-login-page", async () => { throw new NotImplemented("open-login-page"); });'),
+    );
+    assert.ok(
+        stub.includes(
+            'check("login-form-is-visible", async () => { throw new NotImplemented("login-form-is-visible"); });',
+        ),
+    );
 });

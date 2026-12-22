@@ -25,6 +25,15 @@ const WB_L = "(?<![\\p{L}\\p{N}_])";
 const WB_R = "(?![\\p{L}\\p{N}_])";
 const word = (body: string, flags = "iu") => new RegExp(`${WB_L}(?:${body})${WB_R}`, flags);
 
+/// Stateless `RegExp.test`: resets `lastIndex`, so `g`/`y` patterns from the
+/// project config work on every call instead of alternating true/false.
+function testPattern(pattern: RegExp, text: string): boolean {
+    pattern.lastIndex = 0;
+    const matched = pattern.test(text);
+    pattern.lastIndex = 0;
+    return matched;
+}
+
 const UNITS = "chars?|characters?|items?|entries?|records?|files?|bytes?|kb|mb|gb|seconds?|minutes?|hours?|days?|px|%";
 const NUMBER_WORDS = "one|two|three|four|five|six|seven|eight|nine|ten";
 
@@ -172,20 +181,24 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
         }
     }
 
-    const boundarySpans: Array<{ start: number; end: number; cue: string }> = [];
+    const candidates: Array<{ start: number; end: number; cue: string }> = [];
     for (const rawRx of boundaryPatterns) {
         const flags = rawRx.flags.includes("g") ? rawRx.flags : `${rawRx.flags}g`;
         const rx = new RegExp(rawRx.source, flags);
         for (const m of text.matchAll(rx)) {
             const start = m.index ?? 0;
-            const end = start + m[0].length;
-            if (boundarySpans.some((s) => start >= s.start && end <= s.end)) continue;
-            const cue = m[0].trim();
-            if (boundarySpans.some((s) => s.cue.toLowerCase() === cue.toLowerCase())) continue;
-            boundarySpans.push({ start, end, cue });
+            candidates.push({ start, end: start + m[0].length, cue: m[0].trim() });
         }
     }
-    boundarySpans.sort((a, b) => a.start - b.start);
+    // Longest match wins at the same start; partial overlaps ("at most 5" vs
+    // "5 items") merge into one obligation.
+    candidates.sort((a, b) => a.start - b.start || b.end - a.end);
+    const boundarySpans: Array<{ start: number; end: number; cue: string }> = [];
+    for (const candidate of candidates) {
+        if (boundarySpans.some((s) => candidate.start < s.end && candidate.end > s.start)) continue;
+        if (boundarySpans.some((s) => s.cue.toLowerCase() === candidate.cue.toLowerCase())) continue;
+        boundarySpans.push(candidate);
+    }
     for (const span of boundarySpans) {
         obligations.push({ kind: "boundary", cue: span.cue, covered: false });
     }
@@ -197,9 +210,8 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
     );
     const quoted = [...text.matchAll(quotedRx)].map((m) => m[1].trim());
     const orPattern = config?.orPattern ?? OR_PATTERN;
-    orPattern.lastIndex = 0;
-    const hasOr = orPattern.test(text);
-    const hasBranchContext = (config?.branchContextPattern ?? BRANCH_CONTEXT).test(text);
+    const hasOr = testPattern(orPattern, text);
+    const hasBranchContext = testPattern(config?.branchContextPattern ?? BRANCH_CONTEXT, text);
     const condRx = config?.conditionalBranchPattern ?? CONDITIONAL_BRANCH;
     condRx.lastIndex = 0;
     const condMatch = condRx.exec(text);
@@ -318,16 +330,18 @@ export function obligationSignal(
     corpus: string,
     config?: UtrObligationConfig,
 ): boolean {
-    if (obligation.kind === "negative") return (config?.negativeSignalPattern ?? NEGATIVE_SIGNAL).test(corpus);
+    if (obligation.kind === "negative") {
+        return testPattern(config?.negativeSignalPattern ?? NEGATIVE_SIGNAL, corpus);
+    }
     if (obligation.kind === "boundary") {
         const targets = boundaryNumbers(obligation.cue, config?.wordNumbers ?? WORD_NUMBERS);
         if (targets.length > 0) {
             return (
                 targets.some((n) => corpusHasBoundaryNumber(corpus, n)) ||
-                (config?.boundaryExplicitSignalPattern ?? BOUNDARY_EXPLICIT_SIGNAL).test(corpus)
+                testPattern(config?.boundaryExplicitSignalPattern ?? BOUNDARY_EXPLICIT_SIGNAL, corpus)
             );
         }
-        return (config?.boundaryGenericSignalPattern ?? BOUNDARY_GENERIC_SIGNAL).test(corpus);
+        return testPattern(config?.boundaryGenericSignalPattern ?? BOUNDARY_GENERIC_SIGNAL, corpus);
     }
     if (obligation.kind === "branches") {
         if (obligation.cue.includes(" / ")) {

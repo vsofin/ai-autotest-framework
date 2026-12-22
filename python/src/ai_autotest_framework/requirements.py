@@ -91,7 +91,13 @@ def read_requirement_documents(
             requirements: list[dict[str, Any]] = []
             title = entry.stem
             section = ""
+            in_fence = False
             for line in markdown.split("\n"):
+                if re.match(r"^\s*(```|~~~)", line):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
                 if line.startswith("# ") and title == entry.stem:
                     title = line[2:].strip()
                     continue

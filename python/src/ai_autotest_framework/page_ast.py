@@ -17,6 +17,7 @@ PageEntryInfo = dict[str, Any]
 PageAnalysis = dict[str, Any]
 
 _PAGE_TESTID_HELPERS = {"test_id", "click_test_id", "expect_text", "expect_count", "expect_visible"}
+_KNOWN_ASSERTION_HELPERS = {"expect_text", "expect_count", "expect_visible"}
 _TRIVIAL_EXPECT_MATCHERS = {"to_be_truthy", "to_be_defined"}
 _NEGATED_TRIVIAL_MATCHERS = {"to_be_null", "to_be_none", "to_be_undefined", "to_be_falsy"}
 _EQUALITY_MATCHERS = {"to_be", "to_equal", "to_strict_equal"}
@@ -86,10 +87,6 @@ def _is_trivial_expect_chain(matcher: str, chain_attrs: list[str], expect_call: 
     return False
 
 
-def _is_helper_assertion(name: str) -> bool:
-    return name == "assert" or re.match(r"^(?:assert|expect)[A-Z_]", name) is not None
-
-
 def _is_trivial_assert(test: ast.AST) -> bool:
     if isinstance(test, ast.Constant):
         return True
@@ -114,6 +111,20 @@ class _BodyInspector(ast.NodeVisitor):
             test_id = _const_str(node.args[1])
             if test_id:
                 self.test_ids.add(test_id)
+
+    # Nested functions and classes are separate scopes: their bodies are not
+    # assertions of the inspected function.
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        return
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        return
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        return
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        return
 
     def visit_Assert(self, node: ast.Assert) -> None:
         if not _is_trivial_assert(node.test):
@@ -143,7 +154,7 @@ class _BodyInspector(ast.NodeVisitor):
             name = node.func.id
             if name == "expect":
                 pass
-            elif _is_helper_assertion(name):
+            elif name == "assert" or name in _KNOWN_ASSERTION_HELPERS:
                 self.assertions += 1
             else:
                 self.called_identifiers.add(name)
