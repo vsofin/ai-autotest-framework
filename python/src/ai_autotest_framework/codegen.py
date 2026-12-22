@@ -1,0 +1,356 @@
+"""Python code generator and reconciliation of `specs/test_*.py` + `pages/*.py`.
+
+The generated tests use pytest + Playwright (sync API) + Allure. The Page
+Object modules register actions/checks through the lightweight runtime registry
+(`ai_autotest_framework.runtime.define_page`).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from .keys import key_of, slug
+from .page_ast import declared_page_keys, page_file_stem, read_page_module_text
+from .text import same_text
+from .text_model import is_data_call
+
+SPEC_HEADER = (
+    "# GENERATED from the test model. Do not edit: edit the model\n"
+    "# and run the generator (`generate`).\n"
+    "# ruff: noqa\n"
+)
+
+PAGE_HEADER = (
+    "# Page Objects for table {table_id}.\n"
+    "# The function key is the step text slug (or an explicit #id); the stub message is the step text.\n"
+    "# ruff: noqa\n"
+)
+
+_DYNAMIC_URL_RE = re.compile(r"[:<>\[]")
+
+
+def _escape(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _is_dynamic_url(url: str) -> bool:
+    return bool(_DYNAMIC_URL_RE.search(url))
+
+
+def _render_data_expr(data: str | None) -> str:
+    if data is None:
+        return "None"
+    return data.strip() if is_data_call(data) else _escape(data)
+
+
+def _case_uses_data_generator(item: dict[str, Any]) -> bool:
+    for step in item.get("steps", []):
+        if is_data_call(step.get("data")) or any(is_data_call(exp.get("data")) for exp in step.get("expects", [])):
+            return True
+    return False
+
+
+def _resolve_role_config(roles: list[str], config: dict[str, Any]) -> dict[str, Any]:
+    roles_cfg = config.get("roles") or []
+    for role in roles:
+        norm = role.strip().lower()
+        for candidate in roles_cfg:
+            if str(candidate.get("reqRole", "")).lower() == norm or str(candidate.get("sheet", "")).lower() == norm:
+                return candidate
+    return roles_cfg[0] if roles_cfg else {}
+
+
+def _resolve_fixture_for_roles(roles: list[str], config: dict[str, Any]) -> str:
+    role_cfg = _resolve_role_config(roles, config)
+    return str(role_cfg.get("fixture", "guest"))
+
+
+def _test_name(item: dict[str, Any]) -> str:
+    title_slug = slug(item.get("title") or "")
+    suffix = f"_{title_slug.replace('-', '_')}" if title_slug else ""
+    return f"test_tc{int(item.get('num', 0))}{suffix}"
+
+
+def _module_import(config: dict[str, Any], table_id: str) -> str:
+    pages_import = str(config.get("runtime", {}).get("pagesImport", "pages")).strip(".")
+    stem = page_file_stem(table_id)
+    return f"{pages_import}.{stem}" if pages_import else stem
+
+
+def render_spec(table: dict[str, Any], cases: list[dict[str, Any]], config: dict[str, Any]) -> str:
+    """Generate the Python pytest spec text for one model table."""
+    runtime = config.get("runtime") or {}
+    uses_data = any(_case_uses_data_generator(item) for item in cases)
+    static_urls = [
+        state.get("url")
+        for state in (table.get("states") or [])
+        if state.get("url") and not _is_dynamic_url(str(state.get("url")))
+    ]
+    page_fixture_default = str(runtime.get("pageFixture") or "page")
+    open_import = runtime.get("openImport")
+    if isinstance(open_import, dict) and open_import.get("from") and open_import.get("fn"):
+        open_fn = str(open_import["fn"])
+        line_open = f"from {open_import['from']} import {open_fn}"
+    else:
+        open_fn = None
+        line_open = None
+
+    lines: list[str] = [SPEC_HEADER.rstrip("\n")]
+    if table.get("path"):
+        lines.append(f"# State path: {' → '.join(str(part) for part in table['path'])}")
+    marker_names: list[str] = []
+    configured_marker = runtime.get("pytestMarker")
+    if isinstance(configured_marker, (list, tuple)):
+        marker_names.extend(str(item) for item in configured_marker)
+    elif configured_marker:
+        marker_names.append(str(configured_marker))
+    table_markers = (runtime.get("tableMarkers") or {}).get(table["id"]) or []
+    marker_names.extend(str(item) for item in table_markers)
+    marker_names = list(dict.fromkeys(marker_names))
+    lines.extend(
+        [
+            "",
+            "import allure",
+            *(["import pytest"] if marker_names else []),
+            "",
+            f"from {_module_import(config, table['id'])} import actions, checks",
+            f"from {runtime.get('stepImport', 'ai_autotest_framework.runtime')} import run_case",
+        ]
+    )
+    if line_open:
+        lines.append(line_open)
+    if uses_data:
+        lines.append(f"from {runtime.get('dataImport', 'ai_autotest_framework.runtime')} import Data")
+    if len(marker_names) == 1:
+        lines.extend(["", f"pytestmark = pytest.mark.{marker_names[0]}"])
+    elif marker_names:
+        joined = ", ".join(f"pytest.mark.{name}" for name in marker_names)
+        lines.extend(["", f"pytestmark = [{joined}]"])
+    lines.append("")
+
+    for item in sorted(cases, key=lambda case: case.get("num", 0)):
+        roles = item.get("roles") or table.get("roles") or []
+        role_cfg = _resolve_role_config(roles, config)
+        primary = str(role_cfg.get("fixture", "guest"))
+        page_fixture = str(role_cfg.get("pageFixture") or page_fixture_default)
+        role_fixtures = [str(item) for item in (role_cfg.get("fixtures") or [])]
+        table_fixtures = [str(item) for item in ((runtime.get("tableFixtures") or {}).get(table["id"]) or [])]
+        fixtures: list[str] = []
+        for fixture in [*(runtime.get("baseFixtures") or []), *role_fixtures, *table_fixtures, primary]:
+            if fixture and fixture not in fixtures:
+                fixtures.append(str(fixture))
+        if page_fixture and page_fixture not in fixtures:
+            fixtures.insert(0, page_fixture)
+
+        lines.append(f"def {_test_name(item)}({', '.join(fixtures)}):")
+        for epic in item.get("epics") or []:
+            lines.append(f"    allure.dynamic.label('epic', {_escape(epic)})")
+        for feature in item.get("features") or []:
+            lines.append(f"    allure.dynamic.label('feature', {_escape(feature)})")
+        for req in item.get("reqs") or []:
+            lines.append(f"    allure.dynamic.label('story', {_escape(req)})")
+        lines.append(f"    allure.dynamic.label('tc', {_escape(item['id'])})")
+        for tag in [
+            f"@{table['id']}",
+            *[f"@{req}" for req in item.get("reqs", [])],
+            *[f"@{tag}" for tag in item.get("tags", [])],
+        ]:
+            lines.append(f"    allure.dynamic.tag({_escape(tag)})")
+
+        lines.append("    data = {")
+        lines.append("        'steps': [")
+        for step in item.get("steps", []):
+            explicit_id = step.get("id") if step.get("id") and step.get("id") != slug(step.get("text", "")) else None
+            lines.append("            {")
+            lines.append(f"                'text': {_escape(step.get('text', ''))},")
+            if explicit_id:
+                lines.append(f"                'id': {_escape(str(explicit_id))},")
+            lines.append(f"                'data': {_render_data_expr(step.get('data'))},")
+            lines.append("                'expects': [")
+            for exp in step.get("expects", []):
+                exp_id = exp.get("id") if exp.get("id") and exp.get("id") != slug(exp.get("text", "")) else None
+                lines.append("                    {")
+                lines.append(f"                        'text': {_escape(exp.get('text', ''))},")
+                if exp_id:
+                    lines.append(f"                        'id': {_escape(str(exp_id))},")
+                if exp.get("data") is not None:
+                    lines.append(f"                        'data': {_render_data_expr(exp.get('data'))},")
+                lines.append("                    },")
+            lines.append("                ],")
+            lines.append("            },")
+        lines.append("        ],")
+        lines.append("    }")
+
+        if static_urls:
+            lines.append(f"    for url in {json.dumps(static_urls, ensure_ascii=False)}:")
+            if open_fn:
+                lines.append(f"        {open_fn}({page_fixture}, url)")
+            else:
+                lines.append(f"        {page_fixture}.goto(url)")
+        keyword_args: list[tuple[str, str]] = [
+            ("page", page_fixture),
+            ("actions", "actions"),
+            ("checks", "checks"),
+        ]
+        for fixture in fixtures:
+            if fixture in (page_fixture, "data", "step"):
+                continue
+            if fixture in ("page", "actions", "checks"):
+                keyword_args.append((f"base_{fixture}", fixture))
+            else:
+                keyword_args.append((fixture, fixture))
+        keyword_names = [name for name, _ in keyword_args]
+        duplicates = sorted({name for name in keyword_names if keyword_names.count(name) > 1})
+        if duplicates:
+            raise ValueError(
+                f"Generated run_case call for {item.get('id', '?')} has duplicate keyword arguments: "
+                f"{', '.join(duplicates)}"
+            )
+        extra_context = [f"{name}={value}" for name, value in keyword_args[3:]]
+        extra = f", {', '.join(extra_context)}" if extra_context else ""
+        lines.append(f"    run_case(data, page={page_fixture}, actions=actions, checks=checks{extra})")
+        lines.append("")
+
+    return "\n".join(lines) + "\n"
+
+
+def expected_table_keys(cases: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    actions: dict[str, str] = {}
+    checks: dict[str, str] = {}
+    for item in cases:
+        for step in item.get("steps", []):
+            action_key = key_of(step)
+            if action_key and action_key not in actions:
+                actions[action_key] = str(step.get("text", ""))
+            for exp in step.get("expects", []):
+                check_key = key_of(exp)
+                if check_key and check_key not in checks:
+                    checks[check_key] = str(exp.get("text", ""))
+    return {"actions": actions, "checks": checks}
+
+
+def _fn_name(prefix: str, key: str, index: int) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", key)
+    if not cleaned or cleaned[0].isdigit():
+        cleaned = f"_{cleaned}"
+    return f"_{prefix}_{cleaned}_{index}"
+
+
+def _render_stub(prefix: str, key: str, index: int) -> str:
+    message = _escape(f"not implemented: {key}")
+    return (
+        f"@{prefix}({_escape(key)})\n"
+        f"def {_fn_name(prefix, key, index)}(ctx, data=None):\n"
+        f"    raise NotImplementedError({message})\n"
+    )
+
+
+def render_page_stub(table: dict[str, Any], cases: list[dict[str, Any]], config: dict[str, Any]) -> str:
+    runtime = config.get("runtime") or {}
+    page_import = runtime.get("pageImport", "ai_autotest_framework.runtime")
+    expected = expected_table_keys(cases)
+    lines: list[str] = [
+        PAGE_HEADER.format(table_id=table["id"]).rstrip("\n"),
+        f"from {page_import} import define_page",
+        "",
+        "actions, checks, action, check = define_page()",
+        "",
+    ]
+    index = 0
+    for key in expected["actions"]:
+        index += 1
+        lines.append(_render_stub("action", key, index).rstrip("\n"))
+        lines.append("")
+    for key in expected["checks"]:
+        index += 1
+        lines.append(_render_stub("check", key, index).rstrip("\n"))
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list[str]:
+    written: list[str] = []
+    specs_dir = Path(config["paths"]["specsDir"])
+    pages_dir = Path(config["paths"]["pagesDir"])
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    pages_dir.mkdir(parents=True, exist_ok=True)
+
+    for table in model.get("tables", []):
+        cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
+        stem = page_file_stem(table["id"])
+        spec_path = specs_dir / f"test_{stem}.py"
+        spec_text = render_spec(table, cases, config)
+        if not spec_path.exists() or not same_text(spec_path.read_text(encoding="utf-8"), spec_text):
+            spec_path.write_text(spec_text, encoding="utf-8", newline="\n")
+            written.append(str(spec_path))
+
+        page_path = pages_dir / f"{stem}.py"
+        if not page_path.exists():
+            page_path.write_text(render_page_stub(table, cases, config), encoding="utf-8", newline="\n")
+            written.append(str(page_path))
+        else:
+            full_text = read_page_module_text(str(pages_dir), table["id"])
+            declared = declared_page_keys(full_text)
+            expected = expected_table_keys(cases)
+            additions: list[str] = []
+            index = 0
+            for key in expected["actions"]:
+                if key not in declared["action"]:
+                    index += 1
+                    additions.append(_render_stub("action", key, index))
+            for key in expected["checks"]:
+                if key not in declared["check"]:
+                    index += 1
+                    additions.append(_render_stub("check", key, index))
+            if additions:
+                current = page_path.read_text(encoding="utf-8").rstrip()
+                page_path.write_text(current + "\n\n" + "\n".join(additions) + "\n", encoding="utf-8", newline="\n")
+                written.append(str(page_path))
+    return written
+
+
+def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list[str]:
+    drift: list[str] = []
+    specs_dir = Path(config["paths"]["specsDir"])
+    pages_dir = Path(config["paths"]["pagesDir"])
+    expected_specs: set[str] = set()
+
+    for table in model.get("tables", []):
+        cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
+        stem = page_file_stem(table["id"])
+        spec_name = f"test_{stem}.py"
+        expected_specs.add(spec_name)
+        spec_path = specs_dir / spec_name
+        expected_spec = render_spec(table, cases, config)
+        if not spec_path.exists():
+            drift.append(f"missing spec: {spec_name}")
+        elif not same_text(spec_path.read_text(encoding="utf-8"), expected_spec):
+            drift.append(f"spec diverges from the model: {spec_name}")
+
+        full_page_text = read_page_module_text(str(pages_dir), table["id"])
+        if not full_page_text:
+            drift.append(f"missing Page Object: {stem}.py")
+            continue
+        declared = declared_page_keys(full_page_text)
+        expected = expected_table_keys(cases)
+        for key in expected["actions"]:
+            if key not in declared["action"]:
+                drift.append(f'{stem}.py: missing action("{key}")')
+        for key in expected["checks"]:
+            if key not in declared["check"]:
+                drift.append(f'{stem}.py: missing check("{key}")')
+        for key in declared["action"]:
+            if key not in expected["actions"]:
+                drift.append(f'{stem}.py: extra action("{key}")')
+        for key in declared["check"]:
+            if key not in expected["checks"]:
+                drift.append(f'{stem}.py: extra check("{key}")')
+
+    if specs_dir.exists():
+        for entry in sorted(path.name for path in specs_dir.iterdir()):
+            if entry.startswith("test_") and entry.endswith(".py") and entry not in expected_specs:
+                drift.append(f"extra spec without a table in the model: {entry}")
+    return drift

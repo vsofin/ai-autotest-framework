@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-autotest-framework"
+version = "0.2.0"
+description = "Text-first, AI-friendly E2E framework for TypeScript and Python projects"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Vladimir Sofin" }]
+requires-python = ">=3.10"
+keywords = ["e2e", "testing", "playwright", "requirements", "test-model", "ai", "python", "typescript"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+runtime = [
+    "pytest>=7.4",
+    "pytest-playwright>=0.4",
+    "playwright>=1.40",
+    "allure-pytest>=2.13",
+]
+dev = ["pytest>=7.4"]
+
+[project.urls]
+Homepage = "https://github.com/vsofin/ai-autotest-framework#readme"
+Repository = "https://github.com/vsofin/ai-autotest-framework"
+Issues = "https://github.com/vsofin/ai-autotest-framework/issues"
+Documentation = "https://github.com/vsofin/ai-autotest-framework/blob/main/docs/index.md"
+
+[project.scripts]
+atf = "ai_autotest_framework.cli:main"
+atf-py = "ai_autotest_framework.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["python/src"]
+include = ["ai_autotest_framework*"]
+
+[tool.setuptools.package-data]
+ai_autotest_framework = ["translit.json", "py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
+python_files = ["test_*.py"]
+pythonpath = ["python/src"]

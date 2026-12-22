@@ -48,9 +48,9 @@ test.describe("auth.login", () => {
             ],
         };
         for (const url of ["/login","/dashboard"]) {
-            await open(guest.page, url);
+            await open(guest.page ?? guest, url);
         }
-        await runCase(data, { actions, checks, page: guest.page, page, guest });
+        await runCase(data, { actions, checks, page: guest.page ?? guest, basePage: page, guest, step: (name, body) => allure.step(name, body) });
     });
 
 });

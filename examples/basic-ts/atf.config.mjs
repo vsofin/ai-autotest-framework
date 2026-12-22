@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import { createTextModelSource, defineConfig } from "../../src/index.js";
+import { createTextModelSource, defineConfig } from "../../typescript/src/index.js";
 
 // The example runs from the repository root, so the model directory is
 // resolved against this file, not against the working directory.

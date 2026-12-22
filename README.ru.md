@@ -51,16 +51,16 @@
 
 | Гарантия | Алгоритм / метод | Модуль / команда |
 | --- | --- | --- |
-| **Однозначность требований** | Детерминированный линтер контролируемого языка на подмножестве **ASD-STE100** (Simplified Technical English) и правилах структуры таблиц **УТР** (`STE-01`–`STE-07`, `UTR-01`–`UTR-03`): длина предложений, пассивный залог, размытые формулировки, сокращения, фразовые глаголы, номинализации, коды требований и ширина таблиц. | `src/utr-lint.ts` (`atf utr-lint`) |
-| **Корректная детерминированная тест-модель** | Построчный **парсер Markdown DSL** с точной диагностикой `файл:строка`, валидацией генераторов данных, **транслитерацией в латиницу** (`src/translit.json`), детерминированным построением slug-ключей, суффиксированием коллизий и проверкой конфликтов явных `#id`. | `src/text-model.ts`, `src/keys.ts` (`atf parse`) |
-| **Отсутствие дрейфа между моделью и спеками** | **Идемпотентный кодогенератор** Playwright `*.spec.ts` и заготовок Page Object (`pages/*.ts`) в паре с посимвольной сверкой с нормализацией переводов строк (`sameText`, `diffLine`). | `src/codegen.ts`, `src/text.ts` (`atf generate`, `atf verify`) |
-| **Реальные проверки вместо заглушек и формальных assert** | **Обход AST TypeScript** (`ts.createSourceFile` + рекурсивный обход узлов) по каждому методу Page Object. Классифицирует функции на `implemented`, `stub` (`throw new NotImplemented`) и `weak` (нет `expect()`, тривиальные матчеры `toBeTruthy` / `toBeDefined` / `.not.toBeNull()`, тавтологии вроде `expect(true).toBe(true)`). | `src/page-ast.ts` (`atf check`, `atf completeness`) |
-| **Уровень 1 — Контрактная полнота** | **Реляционная сверка множеств** между требованиями, ролями, нормализованными маршрутами (`normalizeRoute`), кейсами модели и статусами Page Object. Проверяет полную (`every`, а не `some`) автоматизацию каждого активного UI-требования, наличие привязанных ожиданий `req:` и трассировку не-UI (`reference`) требований в юнит-тесты (`// req: CODE`). | `src/completeness.ts`, `src/requirements.ts`, `src/coverage.ts` |
-| **Уровень 2 — Покрытие семантических обязательств** | **Извлечение обязательств из текста требований** по шаблонам в три класса: **негативные** (запреты, отказы, ошибки), **граничные** (пределы, диапазоны, пустые/максимальные значения) и **ветвления** (альтернативы, условия). Сопоставляет каждое обязательство с корпусом шагов, данных и ожиданий связанных кейсов. Языконезависимо, шаблоны настраиваются через `utr`. | `src/utr-obligations.ts` (`atf completeness`, `atf check`) |
-| **Уровень 3 — Обратное покрытие кода UI** | **AST- и исходное сканирование** маршрутов приложения и атрибутов `data-testid` в исходниках UI (`src/ts-app.ts`), сверка с использованием `data-testid` в Page Object и тестовых хелперах (`src/page-ast.ts`). Строгий гейт `testid-policy.json` требует осмысленного обоснования (`MIN_REASON >= 8` символов) для каждого непокрытого `data-testid`. | `src/ts-app.ts`, `src/testid-gate.ts`, `src/completeness.ts` |
-| **Минимальный набор без избыточных кейсов** | **Жадный алгоритм покрытия множества (Greedy Set Cover)** по элементам покрытия (`req:<CODE>`, `role:<CODE>:<role>`, `obl:<CODE>:<kind>`). Делит кейсы на `essential` (единственный покрывает элемент), `selected` (выбран жадным алгоритмом), `redundant` (полностью перекрыт другими кейсами) и `service`, а также выявляет пробелы (`gaps`). | `src/optimal.ts` (`atf optimal`, `atf check`) |
-| **Защита от деградации (храповик)** | **Монотонный ratchet-baseline**: сравнивает текущее число пробелов, слабых проверок и избыточных кейсов с зафиксированным базовым уровнем; любой рост роняет CI. | `src/baseline.ts` (`atf check`, `atf completeness`, `atf optimal`) |
-| **Сквозная трассируемость и проверка прогона** | **Двунаправленный граф прослеживаемости** (`Требование → Кейс → Шаг → Функция Page Object`) + **разбор результатов Allure (JSON)** для привязки фактических итогов прогона Playwright к кодам требований. | `src/traceability.ts`, `src/results.ts`, `src/manifest.ts`, `src/coverage.ts` |
+| **Однозначность требований** | Детерминированный линтер контролируемого языка на подмножестве **ASD-STE100** (Simplified Technical English) и правилах структуры таблиц **УТР** (`STE-01`–`STE-07`, `UTR-01`–`UTR-03`): длина предложений, пассивный залог, размытые формулировки, сокращения, фразовые глаголы, номинализации, коды требований и ширина таблиц. | `typescript/src/utr-lint.ts` (`atf utr-lint`) |
+| **Корректная детерминированная тест-модель** | Построчный **парсер Markdown DSL** с точной диагностикой `файл:строка`, валидацией генераторов данных, **транслитерацией в латиницу** (`typescript/src/translit.json`), детерминированным построением slug-ключей, суффиксированием коллизий и проверкой конфликтов явных `#id`. | `typescript/src/text-model.ts`, `typescript/src/keys.ts` (`atf parse`) |
+| **Отсутствие дрейфа между моделью и спеками** | **Идемпотентный кодогенератор** Playwright `*.spec.ts` и заготовок Page Object (`pages/*.ts`) в паре с посимвольной сверкой с нормализацией переводов строк (`sameText`, `diffLine`). | `typescript/src/codegen.ts`, `typescript/src/text.ts` (`atf generate`, `atf verify`) |
+| **Реальные проверки вместо заглушек и формальных assert** | **Обход AST TypeScript** (`ts.createSourceFile` + рекурсивный обход узлов) по каждому методу Page Object. Классифицирует функции на `implemented`, `stub` (`throw new NotImplemented`) и `weak` (нет `expect()`, тривиальные матчеры `toBeTruthy` / `toBeDefined` / `.not.toBeNull()`, тавтологии вроде `expect(true).toBe(true)`). | `typescript/src/page-ast.ts` (`atf check`, `atf completeness`) |
+| **Уровень 1 — Контрактная полнота** | **Реляционная сверка множеств** между требованиями, ролями, нормализованными маршрутами (`normalizeRoute`), кейсами модели и статусами Page Object. Проверяет полную (`every`, а не `some`) автоматизацию каждого активного UI-требования, наличие привязанных ожиданий `req:` и трассировку не-UI (`reference`) требований в юнит-тесты (`// req: CODE`). | `typescript/src/completeness.ts`, `typescript/src/requirements.ts`, `typescript/src/coverage.ts` |
+| **Уровень 2 — Покрытие семантических обязательств** | **Извлечение обязательств из текста требований** по шаблонам в три класса: **негативные** (запреты, отказы, ошибки), **граничные** (пределы, диапазоны, пустые/максимальные значения) и **ветвления** (альтернативы, условия). Сопоставляет каждое обязательство с корпусом шагов, данных и ожиданий связанных кейсов. Языконезависимо, шаблоны настраиваются через `utr`. | `typescript/src/utr-obligations.ts` (`atf completeness`, `atf check`) |
+| **Уровень 3 — Обратное покрытие кода UI** | **AST- и исходное сканирование** маршрутов приложения и атрибутов `data-testid` в исходниках UI (`typescript/src/ts-app.ts`), сверка с использованием `data-testid` в Page Object и тестовых хелперах (`typescript/src/page-ast.ts`). Строгий гейт `testid-policy.json` требует осмысленного обоснования (`MIN_REASON >= 8` символов) для каждого непокрытого `data-testid`. | `typescript/src/ts-app.ts`, `typescript/src/testid-gate.ts`, `typescript/src/completeness.ts` |
+| **Минимальный набор без избыточных кейсов** | **Жадный алгоритм покрытия множества (Greedy Set Cover)** по элементам покрытия (`req:<CODE>`, `role:<CODE>:<role>`, `obl:<CODE>:<kind>`). Делит кейсы на `essential` (единственный покрывает элемент), `selected` (выбран жадным алгоритмом), `redundant` (полностью перекрыт другими кейсами) и `service`, а также выявляет пробелы (`gaps`). | `typescript/src/optimal.ts` (`atf optimal`, `atf check`) |
+| **Защита от деградации (храповик)** | **Монотонный ratchet-baseline**: сравнивает текущее число пробелов, слабых проверок и избыточных кейсов с зафиксированным базовым уровнем; любой рост роняет CI. | `typescript/src/baseline.ts` (`atf check`, `atf completeness`, `atf optimal`) |
+| **Сквозная трассируемость и проверка прогона** | **Двунаправленный граф прослеживаемости** (`Требование → Кейс → Шаг → Функция Page Object`) + **разбор результатов Allure (JSON)** для привязки фактических итогов прогона Playwright к кодам требований. | `typescript/src/traceability.ts`, `typescript/src/results.ts`, `typescript/src/manifest.ts`, `typescript/src/coverage.ts` |
 
 ### Библиотеки и стек
 
@@ -74,16 +74,26 @@
 
 ## Состояние
 
-Предварительный релиз (`0.1.x`). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет пока не опубликован в npm; установка — из GitHub.
+Предварительный релиз (`0.2.x`). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; до публикации этот выпуск можно установить с GitHub-тега `v0.2.0`.
 
 ## Установка
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.1.0"
+npm install --save-dev ai-autotest-framework
 npx atf --help
 ```
 
-Требования: Node.js 22.6 или новее, TypeScript 5.9 (ставится как зависимость). Playwright нужен сгенерированным спекам, а не ядру фреймворка.
+Либо напрямую из репозитория по тегу:
+
+```bash
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.0"
+```
+
+Требования: Node.js 22.6 или новее, TypeScript 5.9 (ставится как зависимость). Playwright (`@playwright/test`) и `allure-js-commons` нужны сгенерированным TypeScript-спекам, а не ядру фреймворка:
+
+```bash
+npm install --save-dev @playwright/test allure-js-commons
+```
 
 ## Быстрый старт
 
@@ -263,3 +273,32 @@ npx atf utr-lint --json
 ## Лицензия
 
 MIT. См. [LICENSE](LICENSE).
+
+## Python-проекты
+
+Для проектов на pytest + Playwright + Allure установите Python-пакет:
+
+```bash
+pip install ai-autotest-framework
+# с pytest, pytest-playwright, playwright и allure-pytest для сгенерированных тестов:
+pip install "ai-autotest-framework[runtime]"
+# или из локальной копии:
+pip install -e ".[runtime,dev]"
+# или из репозитория по тегу:
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.0"
+```
+
+Ядро фреймворка не имеет runtime-зависимостей. Сгенерированным Python-спекам нужны `pytest`, `pytest-playwright` и `allure-pytest` (а также `playwright`) — их ставит extra `runtime`.
+
+Конфигурация — `atf.config.py`, команды те же (`atf parse|generate|verify|check|...`).
+Подробности: [docs/python.md](docs/python.md), пример: [examples/basic-py](examples/basic-py).
+
+## Шаги Allure в TypeScript
+
+Сгенерированные TypeScript-спеки передают в `runCase` колбэк `step: (name, body) => allure.step(name, body)`. Используйте раннер из пакета `ai-autotest-framework/step` (пример `e2e/step.ts` его реэкспортирует) либо в своём `runCase` оборачивайте каждый action/check через `context.step`:
+
+```ts
+import { runCase } from "ai-autotest-framework/step";
+```
+
+Если `context.step` передан, `runCase` создаёт отдельный шаг на каждый шаг модели и каждое ожидание. Без него действия и проверки выполняются, но шаги в Allure не появятся.

@@ -51,16 +51,16 @@ Confidence in 100% UI E2E coverage is achieved through deterministic static anal
 
 | Guarantee | Algorithm / Method | Module / Command |
 | --- | --- | --- |
-| **Unambiguous requirements** | Deterministic controlled-language linter implementing an **ASD-STE100** (Simplified Technical English) and **UTR** table-structure rule set (`STE-01`–`STE-07`, `UTR-01`–`UTR-03`). Checks sentence length, passive voice, hedges, contractions, phrasal verbs, nominalizations, requirement codes, and table shape. | `src/utr-lint.ts` (`atf utr-lint`) |
-| **Valid, deterministic test model** | Line-oriented **Markdown DSL parser** with exact `file:line` diagnostics, built-in data-generator validation, **Unicode-to-Latin transliteration** (`src/translit.json`), deterministic slugging, collision suffixing, and explicit `#id` conflict detection. | `src/text-model.ts`, `src/keys.ts` (`atf parse`) |
-| **Zero drift between model and specs** | **Idempotent code generator** producing Playwright `*.spec.ts` and Page Object stubs (`pages/*.ts`), paired with line-ending-normalized exact diff verification (`sameText`, `diffLine`). | `src/codegen.ts`, `src/text.ts` (`atf generate`, `atf verify`) |
-| **Real assertions, no AI stubs or cheating** | **TypeScript AST walker** (`ts.createSourceFile` + recursive AST traversal) over every Page Object method. Classifies each action/check as `implemented`, `stub` (`throw new NotImplemented`), or `weak` (missing `expect()`, trivial matchers like `toBeTruthy` / `toBeDefined` / `.not.toBeNull()`, or tautologies like `expect(true).toBe(true)`). | `src/page-ast.ts` (`atf check`, `atf completeness`) |
-| **Level 1 — Contract completeness** | **Set/relational matching** across requirements, roles, normalized routes (`normalizeRoute`), model cases, and Page Object statuses. Verifies that every active UI requirement has full (`every`, not just `some`) automation, scoped `req:` expectations, and that non-UI (`reference`) requirements are linked to unit tests via `// req: CODE`. | `src/completeness.ts`, `src/requirements.ts`, `src/coverage.ts` |
-| **Level 2 — Semantic obligation coverage** | **Pattern-based obligation extraction** from requirement text into three classes: **negative** (prohibitions, rejections, errors), **boundary** (limits, ranges, empty/max values), and **branch** (alternatives, conditions). Matches each extracted obligation against the corpus of steps, data, and expectations of the linked cases. Language-neutral and configurable via `utr`. | `src/utr-obligations.ts` (`atf completeness`, `atf check`) |
-| **Level 3 — Reverse code coverage** | **AST & source extraction** of application routes and `data-testid` attributes from UI source files (`src/ts-app.ts`), cross-checked against `data-testid` usage parsed from Page Objects and test helpers (`src/page-ast.ts`). Enforces a strict `testid-policy.json` allowlist gate requiring a written reason (`MIN_REASON >= 8` chars) for any untested `data-testid`. | `src/ts-app.ts`, `src/testid-gate.ts`, `src/completeness.ts` |
-| **Minimal non-redundant suite** | **Greedy Set Cover** over coverage elements (`req:<CODE>`, `role:<CODE>:<role>`, `obl:<CODE>:<kind>`). Partitions cases into `essential` (sole cover of an element), `selected` (greedy cover), `redundant` (100% subsumed by other cases), and `service`, while reporting uncovered `gaps`. | `src/optimal.ts` (`atf optimal`, `atf check`) |
-| **No quality regressions** | **Monotonic ratchet baselines** comparing current counts of known gaps, weak checks, and redundant cases against committed baselines; any increase fails CI. | `src/baseline.ts` (`atf check`, `atf completeness`, `atf optimal`) |
-| **End-to-end traceability & run proof** | **Bidirectional traceability graph** (`Requirement → Case → Step → Page Object Function`) combined with **Allure JSON result ingestion** to map actual Playwright execution outcomes back to requirement codes. | `src/traceability.ts`, `src/results.ts`, `src/manifest.ts`, `src/coverage.ts` |
+| **Unambiguous requirements** | Deterministic controlled-language linter implementing an **ASD-STE100** (Simplified Technical English) and **UTR** table-structure rule set (`STE-01`–`STE-07`, `UTR-01`–`UTR-03`). Checks sentence length, passive voice, hedges, contractions, phrasal verbs, nominalizations, requirement codes, and table shape. | `typescript/src/utr-lint.ts` (`atf utr-lint`) |
+| **Valid, deterministic test model** | Line-oriented **Markdown DSL parser** with exact `file:line` diagnostics, built-in data-generator validation, **Unicode-to-Latin transliteration** (`typescript/src/translit.json`), deterministic slugging, collision suffixing, and explicit `#id` conflict detection. | `typescript/src/text-model.ts`, `typescript/src/keys.ts` (`atf parse`) |
+| **Zero drift between model and specs** | **Idempotent code generator** producing Playwright `*.spec.ts` and Page Object stubs (`pages/*.ts`), paired with line-ending-normalized exact diff verification (`sameText`, `diffLine`). | `typescript/src/codegen.ts`, `typescript/src/text.ts` (`atf generate`, `atf verify`) |
+| **Real assertions, no AI stubs or cheating** | **TypeScript AST walker** (`ts.createSourceFile` + recursive AST traversal) over every Page Object method. Classifies each action/check as `implemented`, `stub` (`throw new NotImplemented`), or `weak` (missing `expect()`, trivial matchers like `toBeTruthy` / `toBeDefined` / `.not.toBeNull()`, or tautologies like `expect(true).toBe(true)`). | `typescript/src/page-ast.ts` (`atf check`, `atf completeness`) |
+| **Level 1 — Contract completeness** | **Set/relational matching** across requirements, roles, normalized routes (`normalizeRoute`), model cases, and Page Object statuses. Verifies that every active UI requirement has full (`every`, not just `some`) automation, scoped `req:` expectations, and that non-UI (`reference`) requirements are linked to unit tests via `// req: CODE`. | `typescript/src/completeness.ts`, `typescript/src/requirements.ts`, `typescript/src/coverage.ts` |
+| **Level 2 — Semantic obligation coverage** | **Pattern-based obligation extraction** from requirement text into three classes: **negative** (prohibitions, rejections, errors), **boundary** (limits, ranges, empty/max values), and **branch** (alternatives, conditions). Matches each extracted obligation against the corpus of steps, data, and expectations of the linked cases. Language-neutral and configurable via `utr`. | `typescript/src/utr-obligations.ts` (`atf completeness`, `atf check`) |
+| **Level 3 — Reverse code coverage** | **AST & source extraction** of application routes and `data-testid` attributes from UI source files (`typescript/src/ts-app.ts`), cross-checked against `data-testid` usage parsed from Page Objects and test helpers (`typescript/src/page-ast.ts`). Enforces a strict `testid-policy.json` allowlist gate requiring a written reason (`MIN_REASON >= 8` chars) for any untested `data-testid`. | `typescript/src/ts-app.ts`, `typescript/src/testid-gate.ts`, `typescript/src/completeness.ts` |
+| **Minimal non-redundant suite** | **Greedy Set Cover** over coverage elements (`req:<CODE>`, `role:<CODE>:<role>`, `obl:<CODE>:<kind>`). Partitions cases into `essential` (sole cover of an element), `selected` (greedy cover), `redundant` (100% subsumed by other cases), and `service`, while reporting uncovered `gaps`. | `typescript/src/optimal.ts` (`atf optimal`, `atf check`) |
+| **No quality regressions** | **Monotonic ratchet baselines** comparing current counts of known gaps, weak checks, and redundant cases against committed baselines; any increase fails CI. | `typescript/src/baseline.ts` (`atf check`, `atf completeness`, `atf optimal`) |
+| **End-to-end traceability & run proof** | **Bidirectional traceability graph** (`Requirement → Case → Step → Page Object Function`) combined with **Allure JSON result ingestion** to map actual Playwright execution outcomes back to requirement codes. | `typescript/src/traceability.ts`, `typescript/src/results.ts`, `typescript/src/manifest.ts`, `typescript/src/coverage.ts` |
 
 ### Libraries & runtime stack
 
@@ -74,16 +74,26 @@ The framework core intentionally minimizes dependencies so that verification is 
 
 ## Status
 
-Pre-release (`0.1.x`). The public API is stable enough for external projects, though minor versions may evolve. The package is not published to npm yet; install it from GitHub.
+Pre-release (`0.2.x`). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag before publication, use `github:vsofin/ai-autotest-framework#v0.2.0`.
 
 ## Install
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.1.0"
+npm install --save-dev ai-autotest-framework
 npx atf --help
 ```
 
-Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). Playwright is required by the generated specs, not by the framework core.
+Or install directly from the repository tag:
+
+```bash
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.0"
+```
+
+Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). Playwright (`@playwright/test`) and `allure-js-commons` are required by the generated TypeScript specs, not by the framework core:
+
+```bash
+npm install --save-dev @playwright/test allure-js-commons
+```
 
 ## Quick start
 
@@ -263,3 +273,32 @@ See `PROVENANCE.md` in each directory for origin, commit, and license.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Python projects
+
+For pytest + Playwright + Allure projects install the Python package:
+
+```bash
+pip install ai-autotest-framework
+# with pytest, pytest-playwright, playwright, and allure-pytest for generated tests:
+pip install "ai-autotest-framework[runtime]"
+# or, from a checkout:
+pip install -e ".[runtime,dev]"
+# or, from the repository tag:
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.0"
+```
+
+The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, and `allure-pytest` (plus `playwright`), which the `runtime` extra installs.
+
+Use `atf.config.py` and run the same commands (`atf parse|generate|verify|check|...`).
+See [docs/python.md](docs/python.md) and the runnable [examples/basic-py](examples/basic-py).
+
+## Allure steps in TypeScript
+
+Generated TypeScript specs pass `step: (name, body) => allure.step(name, body)` to `runCase`. Use the framework runner from `ai-autotest-framework/step` (the example `e2e/step.ts` re-exports it), or make a custom `runCase` call `context.step` around every action and check:
+
+```ts
+import { runCase } from "ai-autotest-framework/step";
+```
+
+`runCase` wraps each model step and each expectation into its own step when `context.step` is provided. Without `context.step` it still executes actions and checks, but no framework steps are recorded.

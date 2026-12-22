@@ -1,0 +1,428 @@
+"""Extraction and verification of testing obligations from UTR requirement text.
+
+Built-in patterns cover English; a project can replace every pattern through
+`utr` configuration when requirements are written in another language.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .keys import slug
+
+Obligation = dict[str, Any]
+
+
+def _cfg(config: Any, camel: str, snake: str | None = None, default: Any = None) -> Any:
+    if config is None:
+        return default
+    if isinstance(config, dict):
+        if camel in config:
+            return config[camel]
+        if snake and snake in config:
+            return config[snake]
+        return default
+    if hasattr(config, camel):
+        return getattr(config, camel)
+    if snake and hasattr(config, snake):
+        return getattr(config, snake)
+    return default
+
+
+def _as_pattern(value: Any) -> re.Pattern[str]:
+    if isinstance(value, re.Pattern):
+        return value
+    return re.compile(str(value), re.IGNORECASE)
+
+
+WB_L = r"(?<![\w])"
+WB_R = r"(?![\w])"
+
+
+def _word(body: str, flags: int = re.IGNORECASE) -> re.Pattern[str]:
+    return re.compile(f"{WB_L}(?:{body}){WB_R}", flags)
+
+
+UNITS = r"chars?|characters?|items?|entries?|records?|files?|bytes?|kb|mb|gb|seconds?|minutes?|hours?|days?|px|%"
+NUMBER_WORDS = r"one|two|three|four|five|six|seven|eight|nine|ten"
+
+BASE_NEGATIVE_PATTERNS: list[re.Pattern[str]] = [
+    _word(r"cannot|can't"),
+    _word(r"must\s+not|should\s+not|shall\s+not"),
+    _word(
+        r"not\s+(?:allowed|available|possible|permitted|shown|visible|enabled|selected|saved|sent|deleted|created|changed)"
+    ),
+    _word(
+        r"is\s+not\s+(?:shown|visible|enabled|allowed|available|selected|saved|deleted|created|changed|listed|displayed)"
+    ),
+    _word(r"(?:is\s+)?disabled"),
+    _word(r"(?:is\s+)?hidden"),
+    _word(r"read[\s-]?only"),
+    _word(r"only\s+(?:the\s+)?(?:owner|admin|administrator|authorized\s+user|logged[\s-]in\s+user)"),
+    _word(r"no\s+access|access\s+denied|forbidden"),
+    _word(r"(?:is\s+)?rejected|rejects"),
+    _word(r"does\s+not\s+(?:show|open|save|send|delete|create|change|allow|display|list|work)"),
+    _word(r"ignores?"),
+    _word(r"(?:returns?|shows?)\s+an?\s+error"),
+]
+
+BASE_BOUNDARY_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(rf"{WB_L}from\s+[−-]?\d+\s+to\s+\d+(?:\s*(?:{UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}between\s+\d+\s+and\s+\d+(?:\s*(?:{UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}up\s+to\s+\d+(?:\s*(?:{UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}at\s+(?:most|least)\s+(?:\d+|{NUMBER_WORDS}|one\s+of){WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}no\s+(?:more|less|fewer)\s+than\s+(?:\d+|{NUMBER_WORDS}){WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}exactly\s+(?:\d+|{NUMBER_WORDS}){WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}(?:\d+|{NUMBER_WORDS})\s+(?:{UNITS}){WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}one\s+of{WB_R}", re.IGNORECASE),
+]
+
+BRANCH_CONTEXT = _word(r"states?|modes?|status(?:es)?|options?|variants?|toggles?")
+CONDITIONAL_BRANCH = _word(r"if|else|otherwise|when|on\s+error|in\s+case")
+OR_PATTERN = re.compile(r"\s+or\s+", re.IGNORECASE)
+QUOTED_PATTERN = re.compile(r"[«\"“]([^»\"”]+)[»\"”]")
+
+WORD_NUMBERS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+
+STOP_WORDS = {
+    "the",
+    "and",
+    "or",
+    "to",
+    "of",
+    "in",
+    "on",
+    "for",
+    "with",
+    "is",
+    "are",
+    "a",
+    "an",
+    "if",
+    "when",
+    "then",
+    "it",
+    "this",
+    "that",
+    "be",
+    "by",
+    "from",
+    "at",
+    "as",
+    "its",
+    "their",
+    "not",
+    "no",
+    "does",
+    "do",
+    "и",
+    "в",
+    "во",
+    "на",
+    "с",
+    "со",
+    "к",
+    "ко",
+    "по",
+    "для",
+    "не",
+    "что",
+    "это",
+    "как",
+    "при",
+    "или",
+    "если",
+    "то",
+    "но",
+    "а",
+    "о",
+    "об",
+    "от",
+    "до",
+    "из",
+    "за",
+    "у",
+    "же",
+    "бы",
+    "его",
+    "ее",
+    "её",
+    "их",
+    "ним",
+    "ней",
+    "нем",
+    "нём",
+    "тот",
+    "эта",
+    "этот",
+    "эти",
+    "так",
+    "там",
+    "тут",
+}
+
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _meaningful_tokens(text: str) -> list[str]:
+    return [
+        token for token in _TOKEN_RE.findall(str(text or "").lower()) if len(token) >= 3 and token not in STOP_WORDS
+    ]
+
+
+def _adjacent_term(tokens: list[str], start: int, step: int) -> str | None:
+    index = start
+    while 0 <= index < len(tokens):
+        token = tokens[index]
+        if token and token not in STOP_WORDS:
+            return token
+        index += step
+    return None
+
+
+def _term_stem(token: str) -> str:
+    return token[:4] if len(token) > 4 else token
+
+
+def _corpus_has_term(corpus: str, term: str) -> bool:
+    stem = _term_stem(term)
+    words = _TOKEN_RE.findall(corpus.lower())
+    return any(word == term or (len(stem) >= 4 and word.startswith(stem)) for word in words)
+
+
+def _or_branch_terms(text: str, pattern: re.Pattern[str]) -> list[str]:
+    match = pattern.search(text)
+    if not match:
+        return []
+    left = _meaningful_tokens(text[: match.start()])
+    right = _meaningful_tokens(text[match.end() :])
+    terms: list[str] = []
+    left_term = _adjacent_term(left, len(left) - 1, -1)
+    right_term = _adjacent_term(right, 0, 1)
+    if left_term:
+        terms.append(left_term)
+    if right_term:
+        terms.append(right_term)
+    return terms
+
+
+def _condition_terms(text: str, pattern: re.Pattern[str]) -> list[str]:
+    match = pattern.search(text)
+    if not match:
+        return []
+    tail = re.split(r"[,.;:]", text[match.end() :], maxsplit=1)[0] or ""
+    return _meaningful_tokens(tail)[:2]
+
+
+NEGATIVE_SIGNAL = _word(
+    r"not|cannot|can't|never|disabled|hidden|forbidden|denied|reject(?:s|ed)?|error|invalid|empty|missing|"
+    r"no\s+access|read[\s-]?only|does\s+not|without|absent"
+)
+BOUNDARY_EXPLICIT_SIGNAL = _word(
+    r"exceed(?:s|ed)?|limit(?:s|ed)?|boundary|maximum|max|minimum|min|no\s+more|at\s+most|fewer"
+)
+BOUNDARY_GENERIC_SIGNAL = _word(
+    r"exceed(?:s|ed)?|limit(?:s|ed)?|boundary|more|less|greater|fewer|empty|zero|0|maximum|max|minimum|min"
+)
+
+
+def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
+    text = str(text or "")
+    obligations: list[Obligation] = []
+    negative_patterns = list(_cfg(config, "negativePatterns", "negative_patterns", BASE_NEGATIVE_PATTERNS)) + list(
+        _cfg(config, "extraNegativePatterns", "extra_negative_patterns", []) or []
+    )
+    boundary_patterns = list(_cfg(config, "boundaryPatterns", "boundary_patterns", BASE_BOUNDARY_PATTERNS)) + list(
+        _cfg(config, "extraBoundaryPatterns", "extra_boundary_patterns", []) or []
+    )
+
+    found_negative = False
+    for raw in negative_patterns:
+        pattern = _as_pattern(raw)
+        match = pattern.search(text)
+        if match and not found_negative:
+            found_negative = True
+            obligations.append({"kind": "negative", "cue": match.group(0).strip(), "covered": False})
+
+    candidates: list[dict[str, Any]] = []
+    for raw in boundary_patterns:
+        pattern = _as_pattern(raw)
+        for match in pattern.finditer(text):
+            candidates.append({"start": match.start(), "end": match.end(), "cue": match.group(0).strip()})
+    # Longest match wins at the same start; partial overlaps ("at most 5" vs
+    # "5 items") merge into one obligation.
+    candidates.sort(key=lambda span: (span["start"], -span["end"]))
+    boundary_spans: list[dict[str, Any]] = []
+    for candidate in candidates:
+        if any(candidate["start"] < span["end"] and candidate["end"] > span["start"] for span in boundary_spans):
+            continue
+        if any(span["cue"].lower() == candidate["cue"].lower() for span in boundary_spans):
+            continue
+        boundary_spans.append(candidate)
+    for span in boundary_spans:
+        obligations.append({"kind": "boundary", "cue": span["cue"], "covered": False})
+
+    quoted_pattern = _as_pattern(_cfg(config, "quotedPattern", "quoted_pattern", QUOTED_PATTERN))
+    quoted = [match.group(1).strip() for match in quoted_pattern.finditer(text)]
+    or_pattern = _as_pattern(_cfg(config, "orPattern", "or_pattern", OR_PATTERN))
+    has_or = or_pattern.search(text) is not None
+    branch_context = _as_pattern(_cfg(config, "branchContextPattern", "branch_context_pattern", BRANCH_CONTEXT))
+    has_branch_context = branch_context.search(text) is not None
+    cond_pattern = _as_pattern(
+        _cfg(config, "conditionalBranchPattern", "conditional_branch_pattern", CONDITIONAL_BRANCH)
+    )
+    cond_match = cond_pattern.search(text)
+
+    if has_or:
+        terms = _or_branch_terms(text, or_pattern)
+        obligation: Obligation = {
+            "kind": "branches",
+            "cue": " / ".join(quoted[:4]) if len(quoted) >= 2 else 'alternative "or"',
+            "covered": False,
+        }
+        if len(quoted) < 2 and terms:
+            obligation["terms"] = terms
+        obligations.append(obligation)
+    elif has_branch_context and len(quoted) >= 2:
+        obligations.append({"kind": "branches", "cue": " / ".join(quoted[:4]), "covered": False})
+    elif cond_match:
+        terms = _condition_terms(text, cond_pattern)
+        obligation = {
+            "kind": "branches",
+            "cue": f'condition "{cond_match.group(0).strip().lower()}"',
+            "covered": False,
+        }
+        if terms:
+            obligation["terms"] = terms
+        obligations.append(obligation)
+
+    return obligations
+
+
+def obligation_element_key(code: str, obligation: Obligation, all_obligations: list[Obligation]) -> str:
+    same_kind = sum(1 for item in all_obligations if item["kind"] == obligation["kind"])
+    if same_kind > 1:
+        return f"obl:{code}:{obligation['kind']}:{slug(obligation['cue'])}"
+    return f"obl:{code}:{obligation['kind']}"
+
+
+def _case_text_parts(case: dict[str, Any], code: str | None = None) -> list[str]:
+    steps = case.get("steps") or []
+    has_scoped = any(
+        isinstance(exp.get("reqs"), list) and bool(exp.get("reqs"))
+        for step in steps
+        for exp in (step.get("expects") or [])
+    )
+    parts: list[str] = []
+    if code is None or not has_scoped:
+        parts.append(str(case.get("title") or ""))
+        for step in steps:
+            parts.extend([str(step.get("text") or ""), str(step.get("data") or "")])
+            for exp in step.get("expects") or []:
+                parts.extend([str(exp.get("text") or ""), str(exp.get("data") or "")])
+        return parts
+    for step in steps:
+        matched = [
+            exp for exp in (step.get("expects") or []) if isinstance(exp.get("reqs"), list) and code in exp["reqs"]
+        ]
+        if not matched:
+            continue
+        parts.extend([str(step.get("text") or ""), str(step.get("data") or "")])
+        for exp in matched:
+            parts.extend([str(exp.get("text") or ""), str(exp.get("data") or "")])
+    return parts
+
+
+def cases_corpus(cases: list[dict[str, Any]]) -> str:
+    return " | ".join(part for case in cases for part in _case_text_parts(case)).lower()
+
+
+def cases_corpus_for_req(cases: list[dict[str, Any]], code: str) -> str:
+    return " | ".join(part for case in cases for part in _case_text_parts(case, code)).lower()
+
+
+def _boundary_numbers(cue: str, word_numbers: dict[str, int]) -> list[int]:
+    numbers: set[int] = set()
+    for match in re.finditer(r"\d+", cue):
+        numbers.add(int(match.group(0)))
+    for word, value in word_numbers.items():
+        if _word(re.escape(word)).search(cue):
+            numbers.add(value)
+    return sorted(numbers)
+
+
+def _corpus_has_boundary_number(corpus: str, target: int) -> bool:
+    candidates = {target, target + 1}
+    if target >= 5:
+        candidates.add(target - 1)
+    for number in candidates:
+        if re.search(rf"{WB_L}{number}{WB_R}", corpus):
+            return True
+        if re.search(rf"data\.text\(\s*{number}\s*\)", corpus, re.IGNORECASE):
+            return True
+    return False
+
+
+def obligation_signal(obligation: Obligation, corpus: str, config: Any = None) -> bool:
+    kind = obligation.get("kind")
+    if kind == "negative":
+        pattern = _as_pattern(_cfg(config, "negativeSignalPattern", "negative_signal_pattern", NEGATIVE_SIGNAL))
+        return pattern.search(corpus) is not None
+    if kind == "boundary":
+        targets = _boundary_numbers(
+            obligation.get("cue", ""),
+            _cfg(config, "wordNumbers", "word_numbers", WORD_NUMBERS),
+        )
+        if targets:
+            explicit = _as_pattern(
+                _cfg(
+                    config,
+                    "boundaryExplicitSignalPattern",
+                    "boundary_explicit_signal_pattern",
+                    BOUNDARY_EXPLICIT_SIGNAL,
+                )
+            )
+            return (
+                any(_corpus_has_boundary_number(corpus, number) for number in targets)
+                or explicit.search(corpus) is not None
+            )
+        generic = _as_pattern(
+            _cfg(config, "boundaryGenericSignalPattern", "boundary_generic_signal_pattern", BOUNDARY_GENERIC_SIGNAL)
+        )
+        return generic.search(corpus) is not None
+    if kind == "branches":
+        cue = obligation.get("cue", "")
+        if " / " in cue:
+            items = [item.lower() for item in cue.split(" / ")]
+            hits = sum(1 for item in items if item in corpus)
+            if hits >= min(3, len(items)):
+                return True
+        terms = obligation.get("terms") or []
+        if terms:
+            return all(_corpus_has_term(corpus, term) for term in terms)
+    return False
+
+
+def evaluate_obligations(
+    obligations: list[Obligation],
+    cases: list[dict[str, Any]],
+    code: str | None = None,
+    config: Any = None,
+) -> list[Obligation]:
+    corpus = cases_corpus_for_req(cases, code) if code else cases_corpus(cases)
+    return [
+        {**obligation, "covered": bool(cases) and obligation_signal(obligation, corpus, config)}
+        for obligation in obligations
+    ]

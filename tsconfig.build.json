@@ -2,11 +2,11 @@
     "extends": "./tsconfig.json",
     "compilerOptions": {
         "noEmit": false,
-        "rootDir": "src",
+        "rootDir": "typescript/src",
         "outDir": "dist",
         "declaration": true,
         "sourceMap": true
     },
-    "include": ["src/**/*.ts"],
-    "exclude": ["node_modules", "dist", "tests"]
+    "include": ["typescript/src/**/*.ts"],
+    "exclude": ["node_modules", "dist", "typescript/tests"]
 }

@@ -6,8 +6,12 @@ on:
   pull_request:
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  typescript:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,6 +22,53 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Smoke-test the built CLI
+        run: |
+          node dist/cli.js --version
+          node dist/cli.js verify --config examples/basic-ts/atf.config.mjs
+          node dist/cli.js check --config examples/basic-ts/atf.config.mjs
       - run: npm run example:verify
       - run: npm run example:check
       - run: npm run example:lint
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.10', '3.13']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e '.[dev]'
+      - run: python -m pytest -q
+      - run: python -m compileall -q python/src python/tests
+      - name: Gate the Python example
+        run: |
+          python -m ai_autotest_framework verify --config examples/basic-py/atf.config.py
+          python -m ai_autotest_framework check --config examples/basic-py/atf.config.py
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Check the npm package contents
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e "const p=require('./pack.json')[0];const files=p.files.map(f=>f.path);const need=['dist/cli.js','dist/index.js','dist/runtime.js','dist/step.js','dist/translit.json','README.md','LICENSE'];const missing=need.filter(f=>!files.includes(f));if(missing.length){console.error('missing: '+missing.join(', '));process.exit(1);}console.log('npm package OK: '+files.length+' files');"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --upgrade pip build twine
+      - run: python -m build --outdir dist-py
+      - run: twine check dist-py/*

@@ -1,9 +1,20 @@
 {
   "name": "ai-autotest-framework",
-  "version": "0.1.2",
-  "description": "Text-first, AI-friendly E2E framework for TypeScript. Write tests as readable Markdown models, generate Playwright specs and Page Object stubs, link every step to a requirement, and gate quality in CI: coverage, weak assertions, test-id policy.",
+  "version": "0.2.0",
+  "description": "Text-first, AI-friendly E2E framework for TypeScript and Python. Write tests as readable Markdown models, generate Playwright specs and Page Object stubs, link every step to a requirement, and gate quality in CI: coverage, weak assertions, test-id policy.",
   "license": "MIT",
   "author": "Vladimir Sofin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vsofin/ai-autotest-framework.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vsofin/ai-autotest-framework/issues"
+  },
+  "homepage": "https://github.com/vsofin/ai-autotest-framework#readme",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.6"
@@ -16,7 +27,8 @@
     "test-model",
     "ai",
     "llm",
-    "typescript"
+    "typescript",
+    "python"
   ],
   "bin": {
     "atf": "./dist/cli.js"
@@ -35,6 +47,10 @@
     "./cli": {
       "types": "./dist/cli.d.ts",
       "import": "./dist/cli.js"
+    },
+    "./step": {
+      "types": "./dist/step.d.ts",
+      "import": "./dist/step.js"
     }
   },
   "files": [
@@ -45,15 +61,16 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/translit.json','dist/translit.json')\"",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('typescript/src/translit.json','dist/translit.json')\"",
     "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts",
-    "example:parse": "node --import tsx src/cli.ts parse --config examples/basic-ts/atf.config.mjs",
-    "example:generate": "node --import tsx src/cli.ts generate --config examples/basic-ts/atf.config.mjs",
-    "example:verify": "node --import tsx src/cli.ts verify --config examples/basic-ts/atf.config.mjs",
-    "example:check": "node --import tsx src/cli.ts check --config examples/basic-ts/atf.config.mjs",
-    "example:lint": "node --import tsx src/cli.ts utr-lint --config examples/basic-ts/atf.config.mjs"
+    "test": "node --import tsx --test typescript/tests/*.test.ts",
+    "example:parse": "node --import tsx typescript/src/cli.ts parse --config examples/basic-ts/atf.config.mjs",
+    "example:generate": "node --import tsx typescript/src/cli.ts generate --config examples/basic-ts/atf.config.mjs",
+    "example:verify": "node --import tsx typescript/src/cli.ts verify --config examples/basic-ts/atf.config.mjs",
+    "example:check": "node --import tsx typescript/src/cli.ts check --config examples/basic-ts/atf.config.mjs",
+    "example:lint": "node --import tsx typescript/src/cli.ts utr-lint --config examples/basic-ts/atf.config.mjs"
   },
   "dependencies": {
     "typescript": "^5.9.3"

@@ -18,7 +18,7 @@ several possible structures.
 | --- | --- |
 | `vendor/russian-utr-skill/` | The Russian UTR skill (MIT), vendored as a stable snapshot. |
 | `vendor/asd-ste100-skill/` | The English analog (MIT), by Dustin Yuchen Teng, pinned to a commit. |
-| `src/utr-lint.ts` | A deterministic TypeScript linter used by `atf utr-lint`. |
+| `typescript/src/utr-lint.ts` | A deterministic TypeScript linter used by `atf utr-lint`. |
 
 The vendored skills are reference material for authors and AI agents. The
 framework does not run Python. The vendored `asd-ste100-skill` includes a more
@@ -93,7 +93,7 @@ export default defineConfig({
 `negativePatterns` and `boundaryPatterns` replace the defaults; `extra*`
 patterns append to them. The other patterns (`orPattern`, `quotedPattern`,
 `conditionalBranchPattern`, `branchContextPattern`, coverage signals) are
-documented in `UtrObligationConfig` in `src/types.ts`.
+documented in `UtrObligationConfig` in `typescript/src/types.ts`.
 
 The same patterns drive the obligation coverage elements
 (`obl:<CODE>:<kind>`) of `atf optimal`, so `atf check` and `atf optimal` agree

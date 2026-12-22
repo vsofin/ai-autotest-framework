@@ -1,0 +1,165 @@
+# Python projects
+
+The repository ships two implementations of the same contract:
+
+- **TypeScript** (`typescript/src/`, built to `dist/`, npm package `ai-autotest-framework`) — for
+  Playwright + `@playwright/test` projects. Run it with `npx atf` / `atf`.
+- **Python** (`python/src/ai_autotest_framework/`, `pyproject.toml`, pip package
+  `ai-autotest-framework`) — for `pytest` + `pytest-playwright` + Allure
+  projects. Run it with `atf` installed via `pip` or
+  `python -m ai_autotest_framework`.
+
+Both share the Markdown requirements format, the `*.model.md` DSL, the JSON
+artifacts, and all CLI commands (`parse`, `generate`, `verify`, `diff`, `check`,
+`coverage`, `completeness`, `optimal`, `traceability`, `manifest`, `results`,
+`utr-lint`).
+
+Repository layout: `typescript/src` + `typescript/tests` for the TypeScript
+port, `python/src/ai_autotest_framework` + `python/tests` for the Python port.
+Both manifests (`package.json`, `pyproject.toml`) stay at the repository root so
+that installing from a git tag works without a subdirectory fragment. The
+Python package is importable only after installation
+(`pip install -e ".[runtime,dev]"`); for a one-off run without installation set
+`PYTHONPATH=python/src`.
+
+## Install for Python
+
+```bash
+# from GitHub (until the package is on PyPI)
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework"
+
+# for development from a local checkout
+pip install -e ".[runtime,dev]"
+```
+
+`runtime` installs `pytest`, `pytest-playwright`, `playwright`, and
+`allure-pytest`; the framework core itself has no third-party dependencies.
+Playwright browsers still need `python -m playwright install chromium`.
+
+## Configuration: `atf.config.py`
+
+```python
+from pathlib import Path
+
+from ai_autotest_framework import define_config, extract_test_ids_from_dirs
+
+BASE = Path(__file__).resolve().parent
+
+config = define_config(
+    projectName="my-python-project",
+    language="python",
+    paths={
+        "root": ".",
+        "e2eDir": "e2e",
+        "requirementsDir": "docs/requirements",
+        "requirementsIndex": "docs/requirements/index.md",
+        "specsDir": "e2e/specs",
+        "pagesDir": "e2e/pages",
+        "testIdScanDirs": ["e2e/pages"],       # where generated/hand-written Page Objects live
+    },
+    roles=[
+        {"sheet": "Guest", "reqRole": "guest", "fixture": "page"},
+        {"sheet": "User", "reqRole": "user", "fixture": "authenticated_page",
+         "pageFixture": "authenticated_page"},
+    ],
+    runtime={
+        "openImport": {"from": "e2e.page", "fn": "open"},
+        "stepImport": "ai_autotest_framework.runtime",
+        "dataImport": "ai_autotest_framework.runtime",
+        "pageImport": "ai_autotest_framework.runtime",
+        "pagesImport": "e2e.pages",           # prefix for generated `from <prefix>.<table> import ...`
+        "pageFixture": "page",                # default page fixture; role may override it
+        "baseFixtures": ["page"],
+        "tableFixtures": {"services": ["service_entry"]},   # per-table extra fixtures
+        "pytestMarker": "vadc_gui",                         # module-level pytest marker(s)
+        "tableMarkers": {"auth.logout": ["serial"]},        # markers for one table
+    },
+    app={
+        "extractRoutes": lambda: ["/login", "/dashboard"],
+        "extractTestIds": lambda: extract_test_ids_from_dirs([str(BASE / "src")], str(BASE)),
+        # optional:
+        # "scanUnitRequirementRefs": lambda: scan_unit_requirement_refs([str(BASE / "tests")], str(BASE)),
+    },
+)
+```
+
+Snake_case keys are accepted as aliases for all camelCase configuration keys
+(`project_name`, `e2e_dir`, `req_role`, `test_id_scan_dirs`, etc.). JSON
+(`atf.config.json`) and TOML (`atf.config.toml`, Python 3.11+) configurations
+are also supported. Relative paths are resolved against the configuration file.
+
+`app.extractRoutes`, `app.extractTestIds`, and
+`app.scanUnitRequirementRefs` are callables. Built-in helpers:
+
+- `extract_test_ids_from_dirs(dirs, root, const_values=None)` — scans
+  `.html`, `.vue`, `.tsx`, `.ts`, `.js`, `.py` for `data-testid` attributes;
+- `extract_file_router_routes(routes_dir)` — Next.js / SvelteKit / Nuxt-style
+  file routers;
+- `scan_unit_requirement_refs(dirs, root)` — scans `# req: CODE-1, CODE-2`
+  comments (and TypeScript test names) for `reference` requirements.
+
+## Generated files
+
+For table `auth.login` the Python generator writes:
+
+- `e2e/specs/test_auth_login.py` — pytest + Playwright sync tests with
+  `allure.dynamic` labels/tags and a `data` dict passed to `run_case`;
+- `e2e/pages/auth_login.py` — Page Object registry stub:
+
+```python
+from ai_autotest_framework.runtime import define_page
+
+actions, checks, action, check = define_page()
+
+
+@action("open-the-login-page")
+def _action_open_the_login_page_1(ctx, data=None):
+    raise NotImplementedError("open the login page")
+
+
+@check("the-dashboard-is-visible")
+def _action_the_dashboard_is_visible_2(ctx, data=None):
+    raise NotImplementedError("the dashboard is visible")
+```
+
+Implement an action/check by replacing `raise NotImplementedError(...)` with
+real Playwright code. `ctx.page` is the primary fixture (`pageFixture` or the
+role's `pageFixture`); other fixtures from the generated test signature are
+available as `ctx.<fixture>` too (for example `ctx.expect`).
+
+Example implemented check:
+
+```python
+from playwright.sync_api import expect
+
+
+@check("the-dashboard-is-visible")
+def _dashboard_visible(ctx, data=None):
+    expect(ctx.page.get_by_test_id("dashboard")).to_be_visible()
+```
+
+The Python AST analyzer treats a check as implemented when it contains a real
+`assert`, `expect(...)` chain, or a call to a helper function that contains one.
+Stubs are detected by `raise NotImplementedError` / `NotImplementedStep`.
+
+## Commands
+
+```bash
+atf parse --config atf.config.py
+atf generate --config atf.config.py
+atf verify --config atf.config.py
+atf check --config atf.config.py
+atf completeness --config atf.config.py --strict
+atf coverage --config atf.config.py
+atf optimal --config atf.config.py
+atf traceability --config atf.config.py
+atf results --config atf.config.py
+atf utr-lint --config atf.config.py
+```
+
+File names for Python Page Objects are derived from the table id: dots and
+other non-identifier characters become underscores (`auth.login` →
+`auth_login.py`, spec `test_auth_login.py`). The spec imports the page module
+through `runtime.pagesImport` (`e2e.pages.auth_login` in the example).
+
+A complete runnable example is in [`examples/basic-py`](../examples/basic-py).

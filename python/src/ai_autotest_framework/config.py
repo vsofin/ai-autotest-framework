@@ -1,0 +1,290 @@
+"""Loading and normalization of the project configuration for Python projects.
+
+Supported files: `atf.config.py`, `atf.config.json`, `atf.config.toml`.
+The schema mirrors the TypeScript configuration (`atf.config.mjs`), with
+snake_case keys accepted as Python-friendly aliases.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from .text_model import create_text_model_source
+
+CONFIG_NAMES = ("atf.config.py", "atf.config.json", "atf.config.toml")
+
+
+def _snake_to_camel(name: str) -> str:
+    if "_" not in name or any(char.isupper() for char in name):
+        return name
+    head, *tail = name.split("_")
+    return head + "".join(part[:1].upper() + part[1:] for part in tail)
+
+
+_USER_KEYED_MAPS = {"tableFixtures", "tableMarkers"}
+
+
+def _preserve_keys(value: Any) -> Any:
+    """Keep dict keys verbatim (used for user-keyed maps such as tableFixtures)."""
+    if isinstance(value, dict):
+        return {key: _preserve_keys(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_preserve_keys(item) for item in value]
+    return value
+
+
+def _normalize_keys(value: Any) -> Any:
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            normalized = _snake_to_camel(key) if isinstance(key, str) else key
+            if normalized in _USER_KEYED_MAPS:
+                result[normalized] = _preserve_keys(item)
+            else:
+                result[normalized] = _normalize_keys(item)
+        return result
+    if isinstance(value, list):
+        return [_normalize_keys(item) for item in value]
+    return value
+
+
+def define_config(config: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Identity helper for `atf.config.py`: `config = define_config({...})`."""
+    data = dict(config or {})
+    data.update(kwargs)
+    return _normalize_keys(data)
+
+
+def resolve_paths(paths: dict[str, Any]) -> dict[str, Any]:
+    """Fill in default artifact paths relative to `e2eDir`."""
+    e2e = str(paths["e2eDir"])
+    model = os.path.join(e2e, "model")
+    result = dict(paths)
+    result.setdefault("modelDir", os.path.join(model, "tables"))
+    result.setdefault("modelJson", os.path.join(model, "model.json"))
+    result.setdefault("baseline", os.path.join(model, "quality.baseline.json"))
+    result.setdefault("testidAllowlist", os.path.join(model, "testid-allowlist.json"))
+    result.setdefault("knownIssues", os.path.join(model, "known-issues.json"))
+    result.setdefault("retired", os.path.join(model, "retired.json"))
+    result.setdefault("deferred", os.path.join(model, "deferred.json"))
+    result.setdefault("allureDir", os.path.join(e2e, "allure-results"))
+    result.setdefault("manifestJson", os.path.join(model, "requirements.json"))
+    result.setdefault("completenessJson", os.path.join(model, "completeness.json"))
+    result.setdefault("completenessReport", os.path.join(model, "completeness.report.md"))
+    result.setdefault("optimalJson", os.path.join(model, "optimal.json"))
+    result.setdefault("optimalReport", os.path.join(model, "optimal.report.md"))
+    result.setdefault("traceabilityJson", os.path.join(model, "traceability.json"))
+    result.setdefault("resultsJson", os.path.join(model, "results.json"))
+    return result
+
+
+def _absolutize(paths: dict[str, Any], base: str) -> dict[str, Any]:
+    def absolute(value: str | None) -> str | None:
+        if value is None or os.path.isabs(value):
+            return value
+        return os.path.abspath(os.path.join(base, value))
+
+    result = dict(paths)
+    for key in (
+        "root",
+        "e2eDir",
+        "requirementsDir",
+        "requirementsIndex",
+        "specsDir",
+        "pagesDir",
+    ):
+        result[key] = absolute(result.get(key))
+    result["testIdScanDirs"] = [
+        os.path.abspath(os.path.join(base, directory)) for directory in paths.get("testIdScanDirs", [])
+    ]
+    for key in (
+        "modelDir",
+        "modelJson",
+        "baseline",
+        "testidAllowlist",
+        "knownIssues",
+        "retired",
+        "deferred",
+        "allureDir",
+        "manifestJson",
+        "completenessJson",
+        "completenessReport",
+        "optimalJson",
+        "optimalReport",
+        "traceabilityJson",
+        "resultsJson",
+    ):
+        if result.get(key) is not None:
+            result[key] = absolute(result[key])
+    return result
+
+
+def find_config_file(file: str | None = None, cwd: str | None = None) -> str | None:
+    cwd = cwd or os.getcwd()
+    if file:
+        full = os.path.abspath(os.path.join(cwd, file))
+        return full if os.path.exists(full) else None
+    for name in CONFIG_NAMES:
+        candidate = os.path.join(cwd, name)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+class _CallableModelSource:
+    kind = "text"
+
+    def __init__(self, loader):
+        self._loader = loader
+
+    def load(self, *, requirements=None, catalog=None, deferred=None, generators=None):
+        # Custom sources manage their own generators; accept and ignore the keyword.
+        return self._loader(requirements=requirements, catalog=catalog, deferred=deferred)
+
+
+def _load_python_config(path: str) -> Any:
+    module_name = f"_atf_config_{abs(hash(path))}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"Cannot load Python config: {path}")
+    module = importlib.util.module_from_spec(spec)
+    directory = os.path.dirname(path)
+    inserted = False
+    if directory and directory not in sys.path:
+        sys.path.insert(0, directory)
+        inserted = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if inserted:
+            try:
+                sys.path.remove(directory)
+            except ValueError:
+                pass
+    candidate = getattr(module, "config", None)
+    if candidate is None:
+        candidate = getattr(module, "default", None)
+    if callable(candidate):
+        candidate = candidate()
+    return candidate
+
+
+def _load_raw(path: str) -> Any:
+    if path.endswith(".py"):
+        return _load_python_config(path)
+    if path.endswith(".json"):
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    if path.endswith(".toml"):
+        try:
+            import tomllib
+        except ModuleNotFoundError as error:  # pragma: no cover - Python < 3.11
+            raise ValueError("TOML config requires Python 3.11+ (tomllib)") from error
+        with open(path, "rb") as stream:
+            return tomllib.load(stream)
+    raise ValueError(f"Unsupported config format: {path}")
+
+
+def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
+    def where(field: str) -> str:
+        return f'{source}: field "{field}"'
+
+    if not isinstance(config.get("projectName"), str) or not config["projectName"].strip():
+        raise ValueError(f"{where('projectName')} must be a non-empty string")
+    paths = config.get("paths")
+    if not isinstance(paths, dict):
+        raise ValueError(f"{where('paths')} must be an object")
+    for key in ("root", "e2eDir", "requirementsDir", "requirementsIndex", "specsDir", "pagesDir"):
+        if not isinstance(paths.get(key), str) or not paths.get(key):
+            raise ValueError(f"{where(f'paths.{key}')} must be a non-empty string")
+    if not isinstance(paths.get("testIdScanDirs"), list):
+        raise ValueError(f"{where('paths.testIdScanDirs')} must be an array of directories")
+    if not isinstance(config.get("roles"), list) or not config.get("roles"):
+        raise ValueError(f"{where('roles')} must be a non-empty array")
+    for role in config["roles"]:
+        if not isinstance(role, dict) or not role.get("fixture"):
+            raise ValueError(f"{where('roles')} entries must provide fixture")
+
+
+def load_config(file: str | None = None, cwd: str | None = None) -> dict[str, Any]:
+    full = find_config_file(file, cwd)
+    if not full:
+        hint = (
+            f"file not found: {os.path.abspath(os.path.join(cwd or os.getcwd(), file))}"
+            if file
+            else (f"none of {', '.join(CONFIG_NAMES)} exists in {cwd or os.getcwd()}")
+        )
+        raise ValueError(f"Project configuration not found: {hint}. Create atf.config.py.")
+    raw = _normalize_keys(_load_raw(full))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Configuration {full} does not define a config object (config = {{...}}).")
+    language = raw.get("language", "python")
+    if language != "python":
+        raise ValueError(
+            f'This Python CLI supports language="python"; got "{language}". '
+            "Use the Node CLI (npx atf) for TypeScript projects."
+        )
+    raw["language"] = "python"
+    validate_config(raw, full)
+
+    paths = resolve_paths(raw["paths"])
+    raw["paths"] = _absolutize(paths, os.path.dirname(full))
+
+    runtime = dict(raw.get("runtime") or {})
+    runtime.setdefault("stepImport", "ai_autotest_framework.runtime")
+    runtime.setdefault("dataImport", "ai_autotest_framework.runtime")
+    runtime.setdefault("pageImport", "ai_autotest_framework.runtime")
+    runtime.setdefault("pagesImport", "pages")
+    runtime.setdefault("baseFixtures", ["page"])
+    runtime.setdefault(
+        "pageFixture", runtime.get("baseFixtures", ["page"])[0] if runtime.get("baseFixtures") else "page"
+    )
+    raw["runtime"] = runtime
+
+    config_dir = os.path.dirname(full)
+    configured_generators = raw.get("dataGenerators")
+    generators = set(configured_generators) if configured_generators else None
+    model_source = raw.get("modelSource")
+    if model_source is None:
+        model_source = create_text_model_source(raw["paths"]["modelDir"], generators=generators)
+    elif isinstance(model_source, str):
+        model_source = create_text_model_source(
+            model_source if os.path.isabs(model_source) else os.path.abspath(os.path.join(config_dir, model_source)),
+            generators=generators,
+        )
+    elif callable(model_source) and not hasattr(model_source, "load"):
+        model_source = _CallableModelSource(model_source)
+    if generators and hasattr(model_source, "generators") and getattr(model_source, "generators", None) is None:
+        model_source.generators = generators
+    directory = getattr(model_source, "directory", None)
+    if isinstance(directory, str) and not os.path.isabs(directory):
+        model_source.directory = os.path.abspath(os.path.join(config_dir, directory))
+    if not hasattr(model_source, "load"):
+        raise ValueError(f'{full}: field "modelSource" must provide load()')
+    raw["modelSource"] = model_source
+
+    app = dict(raw.get("app") or {})
+    app.setdefault("extractRoutes", lambda: [])
+    app.setdefault("extractTestIds", lambda: {})
+    app.setdefault("scanUnitRequirementRefs", lambda: {})
+    if isinstance(app.get("extractRoutes"), (list, tuple)):
+        routes = list(app["extractRoutes"])
+        app["extractRoutes"] = lambda routes=routes: list(routes)
+    raw["app"] = app
+    return raw
+
+
+def get_path(config: dict[str, Any], key: str) -> Any:
+    return config["paths"][key]
+
+
+def get_utr(config: dict[str, Any]) -> Any:
+    return config.get("utr")
+
+
+def get_role_rules(config: dict[str, Any]) -> dict[str, Any]:
+    return config.get("roleRules") or {}
