@@ -9,6 +9,7 @@ import ts from "typescript";
 
 import { walkFiles } from "./page-ast.js";
 import { REQUIREMENT_CODE } from "./requirements.js";
+import { compareCodePoints } from "./text.js";
 import type { CodeReqRef } from "./types.js";
 
 /// Normalize a route to compare the "Screen" column with the model and the router.
@@ -28,13 +29,52 @@ export function normalizeRoute(raw: string): string {
     return normalized || "/";
 }
 
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+    let current = expr;
+    while (
+        ts.isAsExpression(current) ||
+        ts.isSatisfiesExpression(current) ||
+        ts.isParenthesizedExpression(current)
+    ) {
+        current = current.expression;
+    }
+    return current;
+}
+
+/// Collect `const NAME = { KEY: "value" }` maps declared in the source file.
+function collectFileConstValues(sf: ts.SourceFile): Map<string, string> {
+    const values = new Map<string, string>();
+    const visit = (node: ts.Node) => {
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+            const initializer = unwrapExpression(node.initializer);
+            if (ts.isObjectLiteralExpression(initializer)) {
+                for (const property of initializer.properties) {
+                    if (!ts.isPropertyAssignment(property)) continue;
+                    const propertyName = property.name;
+                    const key =
+                        ts.isIdentifier(propertyName) ||
+                        ts.isStringLiteral(propertyName) ||
+                        ts.isNumericLiteral(propertyName)
+                            ? propertyName.text
+                            : null;
+                    if (!key) continue;
+                    const value = unwrapExpression(property.initializer);
+                    if (ts.isStringLiteralLike(value)) values.set(`${node.name.text}.${key}`, value.text);
+                }
+            }
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return values;
+}
 /// Extract every `data-testid` from TS/TSX/JS/JSX files via the TypeScript AST.
 ///
 /// Supports:
 ///   - `<button data-testid="submit-btn" />`
 ///   - `<button data-testid={"submit-btn"} />`
-///   - `<button data-testid={TEST_IDS.SUBMIT} />` (when a `constMap` is passed, or
-///     the map is declared in the same file).
+///   - `<button data-testid={TEST_IDS.SUBMIT} />` (when `constValues` is passed, or
+///     the map is declared in the same file as `const NAME = { KEY: "value" }`).
 export function extractTsTestIds(
     srcDirs: readonly string[],
     root: string,
@@ -59,6 +99,7 @@ export function extractTsTestIds(
                   ? ts.ScriptKind.JSX
                   : ts.ScriptKind.TS;
             const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+            const fileConstValues = collectFileConstValues(sf);
 
             const visit = (node: ts.Node) => {
                 if (ts.isJsxAttribute(node) && node.name.getText(sf) === "data-testid" && node.initializer) {
@@ -70,7 +111,11 @@ export function extractTsTestIds(
                             record(expr.text, rel);
                         } else if (ts.isPropertyAccessExpression(expr)) {
                             const key = expr.getText(sf);
-                            const resolved = constValues.get(key) ?? constValues.get(expr.name.text);
+                            const resolved =
+                                fileConstValues.get(key) ??
+                                constValues.get(key) ??
+                                fileConstValues.get(expr.name.text) ??
+                                constValues.get(expr.name.text);
                             if (resolved) record(resolved, rel);
                         }
                     }
@@ -89,7 +134,8 @@ export function extractTsTestIds(
 ///   - a requirement code right in the test name `test("CODE-1: ...")` / `it("CODE-1: ...")`.
 export function scanTsUnitRequirementRefs(testDirs: readonly string[], root: string): Map<string, CodeReqRef[]> {
     const refs = new Map<string, CodeReqRef[]>();
-    const commentRx = /(?:\/\/\/?|\/\*+)\s*@?req\s*:\s*([^\r\n*]+)/i;
+    // `// req: CODE-1, CODE-2` and `/* @req CODE-1 */` without a colon.
+    const commentRx = /(?:\/\/\/?|\/\*+)\s*(?:@?req\s*:\s*|@req\s+)([^\r\n*]+)/i;
     const testCallRx = /\b(?:test|it)\(\s*["'`]([^"'`]+)["'`]/;
 
     const add = (code: string, ref: CodeReqRef) => {
@@ -144,7 +190,7 @@ export function extractFileRouterRoutes(routesDir: string): string[] {
     const routes = new Set<string>();
     const walk = (dir: string, segments: string[]) => {
         for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
-            a.name.localeCompare(b.name),
+            compareCodePoints(a.name, b.name),
         )) {
             if (entry.name.startsWith("_") || entry.name.startsWith(".")) continue;
             const full = join(dir, entry.name);

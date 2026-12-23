@@ -74,7 +74,7 @@
 
 ## Состояние
 
-Предварительный релиз (`0.2.x`). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; до публикации этот выпуск можно установить с GitHub-тега `v0.2.0`.
+Предварительный релиз (`0.2.x`). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; этот выпуск можно установить с GitHub-тега `v0.2.1`.
 
 ## Установка
 
@@ -86,7 +86,7 @@ npx atf --help
 Либо напрямую из репозитория по тегу:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.0"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.1"
 ```
 
 Требования: Node.js 22.6 или новее, TypeScript 5.9 (ставится как зависимость). Playwright (`@playwright/test`) и `allure-js-commons` нужны сгенерированным TypeScript-спекам, а не ядру фреймворка:
@@ -169,6 +169,8 @@ npx atf generate     # спеки и заготовки Page Object
 npx atf verify       # падает при расхождении сгенерированных файлов с моделью
 npx atf check        # полный статический конвейер полноты
 ```
+
+В репозитории два примера: `examples/basic-ts` — пример только для гейтов `parse`, `generate`, `verify`, `check` и `utr-lint` (без Playwright-конфига и тестовых зависимостей), а `examples/basic-py` — запускаемый пример на pytest.
 
 ## Формат модели
 
@@ -285,12 +287,12 @@ pip install "ai-autotest-framework[runtime]"
 # или из локальной копии:
 pip install -e ".[runtime,dev]"
 # или из репозитория по тегу:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.0"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.1"
 ```
 
 Ядро фреймворка не имеет runtime-зависимостей. Сгенерированным Python-спекам нужны `pytest`, `pytest-playwright` и `allure-pytest` (а также `playwright`) — их ставит extra `runtime`.
 
-Конфигурация — `atf.config.py`, команды те же (`atf parse|generate|verify|check|...`).
+Конфигурация — `atf.config.py`, команды те же (`atf parse|generate|verify|check|...`; `atf-py` — тот же CLI под именем без коллизии, если в `PATH` уже есть npm-бинар `atf`).
 Подробности: [docs/python.md](docs/python.md), пример: [examples/basic-py](examples/basic-py).
 
 ## Шаги Allure в TypeScript

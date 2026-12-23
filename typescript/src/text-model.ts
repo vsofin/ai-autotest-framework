@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { GENERATORS } from "./data.js";
 import { isRedundantId, resolveKeys } from "./keys.js";
 import { REQUIREMENT_CODE, epicOf } from "./requirements.js";
+import { compareCodePoints } from "./text.js";
 import type {
     EpicCatalog,
     ModelCase,
@@ -458,7 +459,7 @@ export function loadTextModelDir(
     const files = readdirSync(dir, { withFileTypes: true })
         .filter((entry) => entry.isFile() && entry.name.endsWith(".model.md"))
         .map((entry) => entry.name)
-        .sort((a, b) => a.localeCompare(b));
+        .sort(compareCodePoints);
 
     const seenTables = new Set<string>();
     for (const file of files) {
@@ -557,14 +558,14 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
         for (const step of item.steps) {
             const autoKey = autoActions.keys[aIdx++];
             const idPart = step.id && step.id !== autoKey ? ` #${step.id}` : "";
-            const dataPart = step.data ? ` | ${formatDataToken(step.data)}` : "";
+            const dataPart = step.data !== null && step.data !== undefined ? ` | ${formatDataToken(step.data)}` : "";
             lines.push(`- ${step.text}${idPart}${dataPart}`);
 
             for (const exp of step.expects) {
                 const autoCheckKey = autoChecks.keys[cIdx++];
                 const expIdPart = exp.id && exp.id !== autoCheckKey ? ` #${exp.id}` : "";
                 const expReqPart = exp.reqs?.length ? ` [${exp.reqs.join(", ")}]` : "";
-                const expDataPart = exp.data ? ` | ${formatDataToken(exp.data)}` : "";
+                const expDataPart = exp.data !== null && exp.data !== undefined ? ` | ${formatDataToken(exp.data)}` : "";
                 lines.push(`  => ${exp.text}${expIdPart}${expReqPart}${expDataPart}`);
             }
         }

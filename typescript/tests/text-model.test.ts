@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseTextModelFile } from "../src/text-model.js";
+import { formatTextModelTable, parseTextModelFile } from "../src/text-model.js";
 
 const SOURCE = `# table: auth.login
 title: Sign-in
@@ -61,4 +61,25 @@ test("parseTextModelFile reports a duplicate case number", () => {
         "# table: t\nrole: guest\n## tc1: a\n- step\n  => ok\n## tc1: b\n- step\n  => ok\n";
     const parsed = parseTextModelFile(source, "t.model.md");
     assert.ok(parsed.problems.some((problem) => problem.includes("duplicate case")));
+});
+test("formatTextModelTable keeps empty string data on steps and expectations", () => {
+    const source = [
+        "# table: t",
+        "role: guest",
+        "## tc1: x [AUTH-LOGIN-01]",
+        '- step | ""',
+        '  => ok | ""',
+        "",
+    ].join("\n");
+    const parsed = parseTextModelFile(source, "t.model.md");
+    assert.deepEqual(parsed.problems, []);
+    assert.equal(parsed.cases[0].steps[0].data, "");
+    assert.equal(parsed.cases[0].steps[0].expects[0].data, "");
+    const rendered = formatTextModelTable(parsed.table!, parsed.cases);
+    assert.ok(rendered.includes('- step | ""'));
+    assert.ok(rendered.includes('  => ok | ""'));
+    const reparsed = parseTextModelFile(rendered, "t.model.md");
+    assert.deepEqual(reparsed.problems, []);
+    assert.equal(reparsed.cases[0].steps[0].data, "");
+    assert.equal(reparsed.cases[0].steps[0].expects[0].data, "");
 });

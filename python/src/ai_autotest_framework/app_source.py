@@ -91,7 +91,8 @@ def scan_unit_requirement_refs(
     Node adapter (`// req:` or test name).
     """
     refs: dict[str, list[dict[str, Any]]] = {}
-    comment_rx = re.compile(r"(?:///|//|/\*+|#+)\s*@?req\s*:\s*([^\r\n*]+)", re.IGNORECASE)
+    # `# req: CODE-1, CODE-2` and `# @req CODE-1` without a colon.
+    comment_rx = re.compile(r"(?:///|//|/\*+|#+)\s*(?:@?req\s*:\s*|@req\s+)([^\r\n*]+)", re.IGNORECASE)
     py_test_rx = re.compile(r"^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]*)\s*\(")
     ts_test_rx = re.compile(r"\b(?:test|it)\(\s*[\"'`]([^\"'`]+)[\"'`]")
 
@@ -155,8 +156,6 @@ def extract_file_router_routes(routes_dir: str) -> list[str]:
                 walk(entry, next_segments)
                 continue
             if re.match(r"^(?:page|\+page)\.(?:tsx|ts|jsx|js|svelte|vue|py)$", entry.name):
-                routes.add(normalize_route("/" + "/".join(segments)))
-            elif entry.name in ("route.ts", "route.js"):
                 routes.add(normalize_route("/" + "/".join(segments)))
 
     walk(base, [])

@@ -9,6 +9,22 @@ export function normalizeEol(text: string): string {
     return text.replace(/\r\n?/g, "\n");
 }
 
+/// Code-point comparison for deterministic ordering shared with Python `sorted()`.
+/// Unlike `localeCompare`, the result does not depend on the host locale.
+export function compareCodePoints(a: string, b: string): number {
+    if (a === b) return 0;
+    const left = a[Symbol.iterator]();
+    const right = b[Symbol.iterator]();
+    for (;;) {
+        const x = left.next();
+        const y = right.next();
+        if (x.done || y.done) return x.done ? (y.done ? 0 : -1) : 1;
+        const xc = x.value.codePointAt(0) ?? 0;
+        const yc = y.value.codePointAt(0) ?? 0;
+        if (xc !== yc) return xc < yc ? -1 : 1;
+    }
+}
+
 /// `true` if the file exists and its text matches the expected one regardless of CRLF/LF.
 export function sameText(actual: string | null, expected: string): boolean {
     return actual !== null && normalizeEol(actual) === normalizeEol(expected);

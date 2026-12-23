@@ -477,13 +477,13 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
             auto_key = auto_actions[action_index]
             action_index += 1
             id_part = f" #{step['id']}" if step.get("id") and step["id"] != auto_key else ""
-            data_part = f" | {_format_data_token(step['data'])}" if step.get("data") else ""
+            data_part = f" | {_format_data_token(step['data'])}" if step.get("data") is not None else ""
             lines.append(f"- {step['text']}{id_part}{data_part}")
             for exp in step["expects"]:
                 auto_check = auto_checks[check_index]
                 check_index += 1
                 exp_id_part = f" #{exp['id']}" if exp.get("id") and exp["id"] != auto_check else ""
                 exp_req_part = f" [{', '.join(exp['reqs'])}]" if exp.get("reqs") else ""
-                exp_data_part = f" | {_format_data_token(exp['data'])}" if exp.get("data") else ""
+                exp_data_part = f" | {_format_data_token(exp['data'])}" if exp.get("data") is not None else ""
                 lines.append(f"  => {exp['text']}{exp_id_part}{exp_req_part}{exp_data_part}")
     return "\n".join(lines) + "\n"

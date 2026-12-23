@@ -6,8 +6,9 @@ The repository ships two implementations of the same contract:
   Playwright + `@playwright/test` projects. Run it with `npx atf` / `atf`.
 - **Python** (`python/src/ai_autotest_framework/`, `pyproject.toml`, pip package
   `ai-autotest-framework`) — for `pytest` + `pytest-playwright` + Allure
-  projects. Run it with `atf` installed via `pip` or
-  `python -m ai_autotest_framework`.
+  projects. Run it with `atf` or `atf-py` installed via `pip`, or with
+  `python -m ai_autotest_framework`. Use `atf-py` when the npm `atf` binary is
+  also on `PATH` (both packages expose an `atf` command).
 
 Both share the Markdown requirements format, the `*.model.md` DSL, the JSON
 artifacts, and all CLI commands (`parse`, `generate`, `verify`, `diff`, `check`,
@@ -25,8 +26,9 @@ Python package is importable only after installation
 ## Install for Python
 
 ```bash
-# from GitHub (until the package is on PyPI)
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework"
+pip install ai-autotest-framework
+# with pytest, pytest-playwright, playwright, and allure-pytest for generated tests:
+pip install "ai-autotest-framework[runtime]"
 
 # for development from a local checkout
 pip install -e ".[runtime,dev]"
@@ -143,6 +145,10 @@ The Python AST analyzer treats a check as implemented when it contains a real
 Stubs are detected by `raise NotImplementedError` / `NotImplementedStep`.
 
 ## Commands
+
+Both console scripts `atf` and `atf-py` run the same CLI, and
+`python -m ai_autotest_framework` works without a script on `PATH`. Use `atf-py`
+when the npm `atf` binary is also installed.
 
 ```bash
 atf parse --config atf.config.py

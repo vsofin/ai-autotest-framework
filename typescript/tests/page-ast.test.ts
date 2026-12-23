@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import test from "node:test";
 
-import { analyzePageObject } from "../src/page-ast.js";
+import { analyzePageObject, walkFiles } from "../src/page-ast.js";
 
 const HEADER = [
     "import { definePage } from 'ai-autotest-framework/runtime';",
@@ -42,4 +45,11 @@ test("assertions inside a nested function are not counted", () => {
     const analysis = analyzePageObject(source);
     assert.equal(analysis.checks.get("ready")?.status, "weak");
     assert.equal(analysis.checks.get("ready")?.assertions, 0);
+});
+
+test("walkFiles orders entries by code points, not locale", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atf-walk-"));
+    writeFileSync(join(dir, "B.ts"), "", "utf8");
+    writeFileSync(join(dir, "a.ts"), "", "utf8");
+    assert.deepEqual(walkFiles(dir, ".ts").map((file) => basename(file)), ["B.ts", "a.ts"]);
 });

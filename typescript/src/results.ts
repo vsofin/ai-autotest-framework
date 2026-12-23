@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, join, resolve } from "node:path";
 
 import { optionString, parseCliOptions } from "./cli-options.js";
+import { compareCodePoints } from "./text.js";
 import type { ProjectConfig } from "./types.js";
 
 const REQUIREMENT = /^[A-Z][A-Z0-9]*-[A-Z][A-Z0-9_]*-\d{2,}$/;
@@ -93,7 +94,7 @@ function readAllureResult(file: string) {
 export function readAllureCases(dir: string): Map<string, CaseResult> {
     const cases = new Map<string, CaseResult>();
     if (!existsSync(dir)) return cases;
-    for (const name of readdirSync(dir)) {
+    for (const name of readdirSync(dir).sort(compareCodePoints)) {
         if (!name.endsWith("-result.json")) continue;
         const result = readAllureResult(join(dir, name));
         if (!result) continue;
@@ -110,7 +111,7 @@ export function readAllureCases(dir: string): Map<string, CaseResult> {
 export function readAllureResults(dir: string): Map<string, RequirementResult> {
     const results = new Map<string, RequirementResult>();
     if (!existsSync(dir)) return results;
-    for (const name of readdirSync(dir)) {
+    for (const name of readdirSync(dir).sort(compareCodePoints)) {
         if (!name.endsWith("-result.json")) continue;
         const result = readAllureResult(join(dir, name));
         if (!result) continue;

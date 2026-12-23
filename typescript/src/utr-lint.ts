@@ -22,6 +22,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
 import { optionString, parseCliOptions } from "./cli-options.js";
+import { compareCodePoints } from "./text.js";
 import type { ProjectConfig } from "./types.js";
 
 export type LintSeverity = "error" | "warning";
@@ -246,7 +247,7 @@ export function collectMarkdownFiles(path: string): string[] {
     const stat = statSync(path);
     if (stat.isFile()) return path.endsWith(".md") ? [path] : [];
     const files: string[] = [];
-    const entries = readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = readdirSync(path, { withFileTypes: true }).sort((a, b) => compareCodePoints(a.name, b.name));
     for (const entry of entries) {
         const full = join(path, entry.name);
         if (entry.isDirectory()) files.push(...collectMarkdownFiles(full));

@@ -29,7 +29,7 @@ git push origin vX.Y.Z
 Тег `v*` запускает `.github/workflows/release.yml`:
 
 - `build` — `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, `npm pack`, затем `python -m build --outdir dist-py` и `twine check dist-py/*`; артефакты `npm-package` и `python-dist` передаются дальше.
-- `publish-npm` — публикует tarball в npm с `--provenance --access public`.
+- `publish-npm` — публикует tarball в npm с `--provenance --access public` через trusted publishing (OIDC); секрет `NPM_TOKEN` не используется. Для первого релиза нового пакета см. раздел 6.
 - `publish-pypi` — публикует wheel и sdist в PyPI через trusted publishing (OIDC, environment `pypi`).
 
 ## 3. GitHub Release
@@ -64,11 +64,26 @@ atf --help
 2. В GitHub: Settings → Environments → создайте окружение `pypi` (при желании добавьте required reviewers или ограничьте ветки/теги).
 3. Job `publish-pypi` уже содержит `environment: pypi` и `permissions: id-token: write`; шаг `pypa/gh-action-pypi-publish@release/v1` публикует содержимое `dist/`.
 
-## 6. Настройка `NPM_TOKEN` для npm
+## 6. Первая публикация в npm и trusted publishing
 
-1. На npmjs.com создайте токен с правом публикации пакета: Access Tokens → Generate New Token → Granular Access Token (packages: read and write) либо Automation token.
-2. В GitHub: Settings → Secrets and variables → Actions → New repository secret с именем `NPM_TOKEN`.
-3. Job `publish-npm` использует `NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}` и `--provenance`; для provenance в job выдано `permissions: id-token: write`, а в `package.json` указан `repository`.
-4. Первый релиз создаёт пакет в реестре; дальнейшие релизы требуют только нового тега.
+npm не позволяет настроить trusted publishing (OIDC) для пакета, которого ещё нет в реестре, поэтому первый релиз нового пакета публикуется вручную с 2FA. Дальнейшие релизы идут через workflow без токенов.
 
-Альтернатива: npm Trusted Publishing (OIDC) — привяжите репозиторий и workflow `release.yml` в настройках пакета на npm; тогда `NODE_AUTH_TOKEN` можно убрать.
+1. Включите двухфакторную аутентификацию в аккаунте npm (Account settings → Two-factor authentication): без неё npm не разрешает создавать и публиковать пакеты. Для CLI удобнее всего приложение с TOTP-кодами.
+2. Войдите в npm и опубликуйте текущую версию из корня репозитория:
+
+```bash
+npm login
+npm publish --access public
+```
+
+   При режиме 2FA `auth-and-writes` команда запросит одноразовый код; его можно передать и флагом `--otp=<code>`. Ручная публикация не создаёт provenance.
+3. Проверьте, что пакет появился в реестре: `npm view ai-autotest-framework version`.
+4. На npmjs.com откройте пакет → Settings → Trusted Publisher → GitHub Actions и заполните:
+   - Organization or user: `vsofin`;
+   - Repository: `ai-autotest-framework`;
+   - Workflow filename: `release.yml`;
+   - Allowed actions: включите `npm publish` (для новых конфигураций по умолчанию разрешён только `npm stage publish`).
+5. Новая конфигурация trusted publisher действует 2 дня: в этот срок нужно успешно опубликовать следующую версию через workflow (например, `v0.2.1`), иначе конфигурацию придётся удалить и создать заново.
+6. После этого `publish-npm` работает без секретов: job выдаёт `permissions: id-token: write`, npm CLI (>= 11.5.1, Node >= 22.14) автоматически получает OIDC-токен GitHub Actions, а provenance создаётся автоматически. Секрет `NPM_TOKEN` больше не нужен — удалите его из Settings → Secrets and variables → Actions. Когда trusted publishing заработает, в настройках пакета можно выбрать Settings → Publishing access → Require two-factor authentication and disallow tokens.
+
+Granular access token с bypass 2FA ещё можно использовать для прямой публикации до 28 февраля 2027 года, но npm прекращает поддержку такой публикации; для автоматических релизов используйте trusted publishing.

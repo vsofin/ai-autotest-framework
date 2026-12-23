@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
-import { normalizeEol } from "./text.js";
+import { compareCodePoints, normalizeEol } from "./text.js";
 import type { EpicCatalog, EpicCatalogEntry, RequirementDocument, RequirementRecord } from "./types.js";
 
 export const REQUIREMENT_CODE = /^([A-Z][A-Z0-9]*)-([A-Z][A-Z0-9_]*)-(\d{2,})$/;
@@ -58,7 +58,7 @@ export function readRequirementDocuments(
     const documents: RequirementDocument[] = [];
     const walk = (current: string) => {
         const entries = readdirSync(current, { withFileTypes: true }).sort((a, b) =>
-            a.name.localeCompare(b.name),
+            compareCodePoints(a.name, b.name),
         );
         for (const entry of entries) {
             const full = join(current, entry.name);

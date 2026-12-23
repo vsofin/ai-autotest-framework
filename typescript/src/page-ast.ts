@@ -8,6 +8,8 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 
+import { compareCodePoints } from "./text.js";
+
 export interface PageEntryInfo {
     status: "implemented" | "weak" | "stub";
     assertions: number;
@@ -248,7 +250,7 @@ export function analyzePageObject(sourceText: string): PageAnalysis {
 export function walkFiles(dir: string, exts: string | readonly string[], out: string[] = []): string[] {
     if (!existsSync(dir)) return out;
     const suffixes = typeof exts === "string" ? [exts] : exts;
-    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodePoints(a.name, b.name));
     for (const entry of entries) {
         if (entry.name === "target" || entry.name === "node_modules" || entry.name.startsWith(".")) continue;
         const full = join(dir, entry.name);
@@ -296,7 +298,7 @@ export function readPageModuleText(pagesDir: string, tableId: string): string {
     const sectionDir = join(pagesDir, tableId);
     if (existsSync(sectionDir)) {
         for (const entry of readdirSync(sectionDir, { withFileTypes: true }).sort((a, b) =>
-            a.name.localeCompare(b.name),
+            compareCodePoints(a.name, b.name),
         )) {
             if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))) {
                 parts.push(readFileSync(join(sectionDir, entry.name), "utf8"));

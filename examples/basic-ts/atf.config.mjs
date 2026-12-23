@@ -1,9 +1,13 @@
 import { fileURLToPath } from "node:url";
 
-import { createTextModelSource, defineConfig } from "../../typescript/src/index.js";
+import { createTextModelSource, defineConfig } from "ai-autotest-framework";
 
-// The example runs from the repository root, so the model directory is
-// resolved against this file, not against the working directory.
+// Gates-only example: it demonstrates `parse`/`generate`/`verify`/`check`/`utr-lint`
+// without a Playwright config or test dependencies. For a runnable test example
+// see `examples/basic-py`.
+//
+// The example runs from the repository root; the model directory is resolved
+// against this file, not against the working directory.
 const modelDir = fileURLToPath(new URL("./e2e/model/tables", import.meta.url));
 
 export default defineConfig({

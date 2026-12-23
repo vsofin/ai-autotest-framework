@@ -74,7 +74,7 @@ The framework core intentionally minimizes dependencies so that verification is 
 
 ## Status
 
-Pre-release (`0.2.x`). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag before publication, use `github:vsofin/ai-autotest-framework#v0.2.0`.
+Pre-release (`0.2.x`). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.2.1`.
 
 ## Install
 
@@ -86,7 +86,7 @@ npx atf --help
 Or install directly from the repository tag:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.0"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.1"
 ```
 
 Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). Playwright (`@playwright/test`) and `allure-js-commons` are required by the generated TypeScript specs, not by the framework core:
@@ -169,6 +169,8 @@ npx atf generate     # specs and Page Object stubs
 npx atf verify       # fail if generated files drift from the model
 npx atf check        # the full static completeness pipeline
 ```
+
+The repository ships two examples: `examples/basic-ts` is a gates-only fixture for `parse`, `generate`, `verify`, `check`, and `utr-lint` (it has no Playwright config or test dependencies), while `examples/basic-py` is a runnable pytest example.
 
 ## The model format
 
@@ -285,12 +287,12 @@ pip install "ai-autotest-framework[runtime]"
 # or, from a checkout:
 pip install -e ".[runtime,dev]"
 # or, from the repository tag:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.0"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.1"
 ```
 
 The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, and `allure-pytest` (plus `playwright`), which the `runtime` extra installs.
 
-Use `atf.config.py` and run the same commands (`atf parse|generate|verify|check|...`).
+Use `atf.config.py` and run the same commands (`atf parse|generate|verify|check|...`; `atf-py` is the same CLI under a non-colliding name when the npm `atf` is also on `PATH`).
 See [docs/python.md](docs/python.md) and the runnable [examples/basic-py](examples/basic-py).
 
 ## Allure steps in TypeScript

@@ -161,7 +161,7 @@ from .utr_obligations import (
     extract_obligations as extract_utr_obligations,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "CONFIG_NAMES",

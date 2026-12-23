@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import test from "node:test";
 
-import { lintText } from "../src/utr-lint.js";
+import { collectMarkdownFiles, lintText } from "../src/utr-lint.js";
 
 const rules = (text: string, options = {}) => lintText(text, "doc.md", options).map((item) => item.rule);
 
@@ -63,4 +66,10 @@ test("clean requirement text has no findings", () => {
         "| `AUTH-LOGIN-01` | A guest signs in with an email and a password. | guest | /login | The dashboard opens. |",
     ].join("\n");
     assert.deepEqual(rules(table), []);
+});
+test("collectMarkdownFiles orders entries by code points", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atf-lint-order-"));
+    writeFileSync(join(dir, "B.md"), "Text.\n", "utf8");
+    writeFileSync(join(dir, "a.md"), "Text.\n", "utf8");
+    assert.deepEqual(collectMarkdownFiles(dir).map((file) => basename(file)), ["B.md", "a.md"]);
 });

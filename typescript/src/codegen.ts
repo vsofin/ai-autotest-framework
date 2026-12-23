@@ -9,7 +9,7 @@ import { join, relative, sep } from "node:path";
 import ts from "typescript";
 
 import { keyOf, slug } from "./keys.js";
-import { sameText } from "./text.js";
+import { compareCodePoints, sameText } from "./text.js";
 import { analyzePageObject, readPageModuleText } from "./page-ast.js";
 import { isDataCall } from "./text-model.js";
 import type { ModelCase, ModelTable, ProjectConfig, TestModel } from "./types.js";
@@ -365,7 +365,7 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
     }
 
     if (existsSync(config.paths.specsDir)) {
-        for (const entry of readdirSync(config.paths.specsDir)) {
+        for (const entry of readdirSync(config.paths.specsDir).sort(compareCodePoints)) {
             if (entry.endsWith(".spec.ts") && !expectedSpecs.has(entry)) {
                 drift.push(`extra spec without a table in the model: ${entry}`);
             }

@@ -75,7 +75,7 @@ def version() -> str:
 
         return metadata_version("ai-autotest-framework")
     except Exception:
-        return "0.2.0"
+        return "0.2.1"
 
 
 def _parse_argv(argv: list[str]) -> tuple[str | None, str | None, list[str]]:
