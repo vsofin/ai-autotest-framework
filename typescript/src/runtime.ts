@@ -11,7 +11,10 @@ export { normalizeEol, sameText, diffLine } from "./text.js";
 export {
     NotImplemented,
     runCase,
+    runChain,
+    type CaseChainData,
     type CaseData,
+    type CaseSegmentData,
     type CaseStepData,
     type RunCaseContext,
     type StepBody,

@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { checkRatchet, readBaseline, updateBaseline } from "./baseline.js";
+import { graphPageId, routeKeysByCase } from "./graph.js";
 import { keyOf } from "./keys.js";
 import { epicOf, readDeferred, readEpicCatalog, readRequirements } from "./requirements.js";
 import { readAllureResults } from "./results.js";
@@ -66,11 +67,16 @@ export function implementedKeys(text: string): PageKeys {
 }
 
 /// Page Objects of every model table: `Map(table → { action, check })`.
-export function readPages(pagesDir: string, tables: readonly { id: string }[]): Map<string, PageKeys> {
+export function readPages(
+    pagesDir: string,
+    tables: readonly { id: string }[],
+    graphId: string | null = null,
+): Map<string, PageKeys> {
     const pages = new Map<string, PageKeys>();
     for (const table of tables) {
         pages.set(table.id, implementedKeys(readPageText(pagesDir, table.id)));
     }
+    if (graphId) pages.set(graphId, implementedKeys(readPageText(pagesDir, graphId)));
     return pages;
 }
 
@@ -102,12 +108,26 @@ export function analyze({ requirements, model, pages, statuses, deferred = null 
     }
     const isDeferred = (code: string) => Boolean(deferred?.has(epicOf(code)));
 
+    // Route steps of a state graph run through the graph Page Object, so a case
+    // is automated only when its table functions and its route functions exist.
+    const routeKeys = routeKeysByCase(model);
+    const graphPage = model?.graph ? pages.get(graphPageId(model.graph)) : undefined;
+    const isCaseAutomated = (item: any): boolean => {
+        if (!isAutomated(item, pages.get(item.table))) return false;
+        const route = routeKeys.get(item.id);
+        if (!route) return true;
+        if (!graphPage) return false;
+        for (const key of route.actions) if (!graphPage.action.has(key)) return false;
+        for (const key of route.checks) if (!graphPage.check.has(key)) return false;
+        return true;
+    };
+
     const epics = new Map<string, any>();
     const rows: CoverageRow[] = [];
     for (const [code, requirement] of requirements) {
         const epic = epicOf(code);
         const cases = byReq.get(code) ?? [];
-        const automated = cases.some((item) => isAutomated(item, pages.get(item.table)));
+        const automated = cases.some(isCaseAutomated);
         const run = statuses?.get(code) ?? null;
         const green = !run ? "none" : run.status;
         rows.push({
@@ -243,7 +263,7 @@ export function collect(config: ProjectConfig, { withAllure = true }: { withAllu
     const requirements = readRequirements(config.paths.requirementsDir, { catalog });
     const model = readModelJson(config.paths.modelJson as string);
     if (!model) return null;
-    const pages = readPages(config.paths.pagesDir, model.tables);
+    const pages = readPages(config.paths.pagesDir, model.tables, model.graph ? graphPageId(model.graph) : null);
     const deferred = readDeferred(config.paths.deferred);
     const allure = withAllure ? readAllureResults(config.paths.allureDir as string) : null;
     const report = analyze({ requirements, model, pages, statuses: allure, deferred });

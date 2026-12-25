@@ -17,6 +17,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
+import { graphPageId, routeKeysByCase } from "./graph.js";
 import { keyOf } from "./keys.js";
 import { diffLine, sameText } from "./text.js";
 import { readDeferred, readEpicCatalog, readRequirements, readRetired } from "./requirements.js";
@@ -84,6 +85,9 @@ export function buildTraceability({ requirements, model, deferred, results, reti
     for (const table of model?.tables ?? []) {
         pageKeys.set(table.id, implementedKeys(readPageText(pagesDir, table.id)));
     }
+    const graphId = model?.graph ? graphPageId(model.graph) : null;
+    if (graphId) pageKeys.set(graphId, implementedKeys(readPageText(pagesDir, graphId)));
+    const routeKeys = routeKeysByCase(model);
 
     // Steps and expectations: the link to Page functions; a missing function is a gap.
     for (const item of model?.tc ?? []) {
@@ -108,6 +112,33 @@ export function buildTraceability({ requirements, model, deferred, results, reti
                     links.push({ type: "missing", from: expectId, to: `check:${checkKey}` });
                     gaps.push(`expectation ${item.id}/${checkKey} has no check in ${item.table}.ts`);
                 }
+            }
+        }
+    }
+
+    // Route steps of a state graph: they run through the graph Page Object.
+    for (const item of model?.tc ?? []) {
+        const route = routeKeys.get(item.id);
+        if (!route) continue;
+        const graphPage = graphId ? pageKeys.get(graphId) : undefined;
+        for (const actionKey of route.actions) {
+            const stepId = `step:${item.id}#route:${actionKey}`;
+            links.push({ type: "has-step", from: `case:${item.id}`, to: stepId });
+            if (graphPage?.action.has(actionKey)) {
+                links.push({ type: "implemented-by", from: stepId, to: `action:${actionKey}` });
+            } else {
+                links.push({ type: "missing", from: stepId, to: `action:${actionKey}` });
+                gaps.push(`route step ${item.id}/${actionKey} has no Page function in ${graphId}.ts`);
+            }
+        }
+        for (const checkKey of route.checks) {
+            const stepId = `step:${item.id}#route:${checkKey}`;
+            links.push({ type: "has-step", from: `case:${item.id}`, to: stepId });
+            if (graphPage?.check.has(checkKey)) {
+                links.push({ type: "implemented-by", from: stepId, to: `check:${checkKey}` });
+            } else {
+                links.push({ type: "missing", from: stepId, to: `check:${checkKey}` });
+                gaps.push(`route expectation ${item.id}/${checkKey} has no check in ${graphId}.ts`);
             }
         }
     }

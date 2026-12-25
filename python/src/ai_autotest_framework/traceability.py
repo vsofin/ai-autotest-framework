@@ -9,6 +9,7 @@ from typing import Any
 
 from .cli_options import option_string, parse_cli_options
 from .coverage import implemented_keys, read_model_json
+from .graph import graph_page_id, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
 from .requirements import read_deferred, read_epic_catalog, read_requirements, read_retired
@@ -61,6 +62,10 @@ def build_traceability(
     page_keys: dict[str, dict[str, set[str]]] = {}
     for table in model.get("tables", []):
         page_keys[table["id"]] = implemented_keys(read_page_text(pages_dir, table["id"]))
+    graph_id = graph_page_id(model["graph"]) if model.get("graph") else None
+    if graph_id:
+        page_keys[graph_id] = implemented_keys(read_page_text(pages_dir, graph_id))
+    route_keys = route_keys_by_case(model)
 
     for item in model.get("tc", []):
         page = page_keys.get(item.get("table", ""), {"action": set(), "check": set()})
@@ -82,6 +87,29 @@ def build_traceability(
                 else:
                     links.append({"type": "missing", "from": expect_id, "to": f"check:{check_key}"})
                     gaps.append(f"expectation {item['id']}/{check_key} has no check in {item['table']}.py")
+
+    # Route steps of a state graph: they run through the graph Page Object.
+    for item in model.get("tc", []):
+        route = route_keys.get(item.get("id", ""))
+        if not route:
+            continue
+        graph_page = page_keys.get(graph_id) if graph_id else None
+        for action_key in route["actions"]:
+            step_id = f"step:{item['id']}#route:{action_key}"
+            links.append({"type": "has-step", "from": f"case:{item['id']}", "to": step_id})
+            if graph_page and action_key in graph_page["action"]:
+                links.append({"type": "implemented-by", "from": step_id, "to": f"action:{action_key}"})
+            else:
+                links.append({"type": "missing", "from": step_id, "to": f"action:{action_key}"})
+                gaps.append(f"route step {item['id']}/{action_key} has no Page function in {graph_id}.py")
+        for check_key in route["checks"]:
+            step_id = f"step:{item['id']}#route:{check_key}"
+            links.append({"type": "has-step", "from": f"case:{item['id']}", "to": step_id})
+            if graph_page and check_key in graph_page["check"]:
+                links.append({"type": "implemented-by", "from": step_id, "to": f"check:{check_key}"})
+            else:
+                links.append({"type": "missing", "from": step_id, "to": f"check:{check_key}"})
+                gaps.append(f"route expectation {item['id']}/{check_key} has no check in {graph_id}.py")
 
     index: dict[str, Any] = {}
     for code, requirement in requirements.items():

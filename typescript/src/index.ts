@@ -10,6 +10,7 @@ export * from "./keys.js";
 export * from "./data.js";
 export * from "./requirements.js";
 export * from "./text-model.js";
+export * from "./graph.js";
 export * from "./codegen.js";
 export * from "./page-ast.js";
 export * from "./ts-app.js";

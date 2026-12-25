@@ -14,7 +14,7 @@ AI agents are fast at writing Playwright tests, but without deterministic guardr
 
 If the pipeline passes, coverage completeness is not an assumption — it is a verified fact.
 
-The framework is project-agnostic. Any TypeScript project supplies its paths, roles, runtime fixtures, and source adapters through a single `atf.config.mjs` file.
+The framework is project-agnostic and ships matching TypeScript and Python implementations: TypeScript projects supply their paths, roles, runtime fixtures, and source adapters through a single `atf.config.mjs` file, and Python projects use `atf.config.py` for the same contract (see [Python projects](#python-projects)).
 
 ## One-prompt & requirement-driven workflow
 
@@ -51,15 +51,15 @@ Confidence in 100% UI E2E coverage is achieved through deterministic static anal
 
 | Guarantee | Algorithm / Method | Module / Command |
 | --- | --- | --- |
-| **Unambiguous requirements** | Deterministic controlled-language linter implementing an **ASD-STE100** (Simplified Technical English) and **UTR** table-structure rule set (`STE-01`–`STE-07`, `UTR-01`–`UTR-03`). Checks sentence length, passive voice, hedges, contractions, phrasal verbs, nominalizations, requirement codes, and table shape. | `typescript/src/utr-lint.ts` (`atf utr-lint`) |
+| **Unambiguous requirements** | Deterministic controlled-language linter implementing an **ASD-STE100** (Simplified Technical English) and **UTR** table-structure rule set (`STE-01`–`STE-07`, `UTR-01`–`UTR-03`). Checks sentence length, semicolons, passive voice, hedges, contractions, phrasal verbs, nominalizations, requirement codes, and table shape. | `typescript/src/utr-lint.ts` (`atf utr-lint`) |
 | **Valid, deterministic test model** | Line-oriented **Markdown DSL parser** with exact `file:line` diagnostics, built-in data-generator validation, **Unicode-to-Latin transliteration** (`typescript/src/translit.json`), deterministic slugging, collision suffixing, and explicit `#id` conflict detection. | `typescript/src/text-model.ts`, `typescript/src/keys.ts` (`atf parse`) |
 | **Zero drift between model and specs** | **Idempotent code generator** producing Playwright `*.spec.ts` and Page Object stubs (`pages/*.ts`), paired with line-ending-normalized exact diff verification (`sameText`, `diffLine`). | `typescript/src/codegen.ts`, `typescript/src/text.ts` (`atf generate`, `atf verify`) |
 | **Real assertions, no AI stubs or cheating** | **TypeScript AST walker** (`ts.createSourceFile` + recursive AST traversal) over every Page Object method. Classifies each action/check as `implemented`, `stub` (`throw new NotImplemented`), or `weak` (missing `expect()`, trivial matchers like `toBeTruthy` / `toBeDefined` / `.not.toBeNull()`, or tautologies like `expect(true).toBe(true)`). | `typescript/src/page-ast.ts` (`atf check`, `atf completeness`) |
-| **Level 1 — Contract completeness** | **Set/relational matching** across requirements, roles, normalized routes (`normalizeRoute`), model cases, and Page Object statuses. Verifies that every active UI requirement has full (`every`, not just `some`) automation, scoped `req:` expectations, and that non-UI (`reference`) requirements are linked to unit tests via `// req: CODE`. | `typescript/src/completeness.ts`, `typescript/src/requirements.ts`, `typescript/src/coverage.ts` |
+| **Level 1 — Contract completeness** | **Set/relational matching** across requirements, roles, normalized routes (`normalizeRoute`), model cases, and Page Object statuses. Verifies that every active UI requirement has full (`every`, not just `some`) automation, scoped `req:` expectations, and that non-UI (`reference`) requirements are linked to unit tests via `// req: CODE` or `@req CODE` comments. | `typescript/src/completeness.ts`, `typescript/src/requirements.ts`, `typescript/src/coverage.ts` |
 | **Level 2 — Semantic obligation coverage** | **Pattern-based obligation extraction** from requirement text into three classes: **negative** (prohibitions, rejections, errors), **boundary** (limits, ranges, empty/max values), and **branch** (alternatives, conditions). Matches each extracted obligation against the corpus of steps, data, and expectations of the linked cases. Language-neutral and configurable via `utr`. | `typescript/src/utr-obligations.ts` (`atf completeness`, `atf check`) |
-| **Level 3 — Reverse code coverage** | **AST & source extraction** of application routes and `data-testid` attributes from UI source files (`typescript/src/ts-app.ts`), cross-checked against `data-testid` usage parsed from Page Objects and test helpers (`typescript/src/page-ast.ts`). Enforces a strict `testid-policy.json` allowlist gate requiring a written reason (`MIN_REASON >= 8` chars) for any untested `data-testid`. | `typescript/src/ts-app.ts`, `typescript/src/testid-gate.ts`, `typescript/src/completeness.ts` |
+| **Level 3 — Reverse code coverage** | **AST & source extraction** of application routes and `data-testid` attributes from UI source files (`typescript/src/ts-app.ts`), cross-checked against `data-testid` usage parsed from Page Objects and test helpers (`typescript/src/page-ast.ts`). The `testid-allowlist.json` gate fails on a new untested `data-testid` or on an `allowed` explanation shorter than `MIN_REASON = 8` characters; legacy debt is tracked in `legacy`. | `typescript/src/ts-app.ts`, `typescript/src/testid-gate.ts`, `typescript/src/completeness.ts` |
 | **Minimal non-redundant suite** | **Greedy Set Cover** over coverage elements (`req:<CODE>`, `role:<CODE>:<role>`, `obl:<CODE>:<kind>`). Partitions cases into `essential` (sole cover of an element), `selected` (greedy cover), `redundant` (100% subsumed by other cases), and `service`, while reporting uncovered `gaps`. | `typescript/src/optimal.ts` (`atf optimal`, `atf check`) |
-| **No quality regressions** | **Monotonic ratchet baselines** comparing current counts of known gaps, weak checks, and redundant cases against committed baselines; any increase fails CI. | `typescript/src/baseline.ts` (`atf check`, `atf completeness`, `atf optimal`) |
+| **No quality regressions** | **Ratchet baselines** in `quality.baseline.json` pin automated requirements, uncovered obligations, and redundant cases; a regression against the pinned value fails CI, and an improvement suggests raising the baseline. | `typescript/src/baseline.ts` (`atf check`, `atf coverage`, `atf completeness`, `atf optimal`) |
 | **End-to-end traceability & run proof** | **Bidirectional traceability graph** (`Requirement → Case → Step → Page Object Function`) combined with **Allure JSON result ingestion** to map actual Playwright execution outcomes back to requirement codes. | `typescript/src/traceability.ts`, `typescript/src/results.ts`, `typescript/src/manifest.ts`, `typescript/src/coverage.ts` |
 
 ### Libraries & runtime stack
@@ -74,7 +74,7 @@ The framework core intentionally minimizes dependencies so that verification is 
 
 ## Status
 
-Pre-release (`0.2.x`). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.2.1`.
+Current release: `0.3.0` (`0.3.x`, pre-1.0). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.3.0`.
 
 ## Install
 
@@ -86,10 +86,10 @@ npx atf --help
 Or install directly from the repository tag:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.2.1"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.3.0"
 ```
 
-Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). Playwright (`@playwright/test`) and `allure-js-commons` are required by the generated TypeScript specs, not by the framework core:
+Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). The generated TypeScript specs import `@playwright/test` and `allure-js-commons`; `@playwright/test` is installed by the host project, and `allure-js-commons` is declared as an optional peer dependency (`>=3.0.0`):
 
 ```bash
 npm install --save-dev @playwright/test allure-js-commons
@@ -161,10 +161,12 @@ export default defineConfig({
 });
 ```
 
+Relative paths in the configuration are resolved against the configuration file.
+
 Then:
 
 ```bash
-npx atf parse        # model/model.json + a summary
+npx atf parse        # e2e/model/model.json + a summary (--no-write skips the write)
 npx atf generate     # specs and Page Object stubs
 npx atf verify       # fail if generated files drift from the model
 npx atf check        # the full static completeness pipeline
@@ -200,19 +202,19 @@ export { GENERATORS };
 export const Data = createData({ emailDomain: "my-project.test" });
 ```
 
-Exported symbols: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `diffLine`. This entry is **Node-only** (not a browser entry), because `data.ts` uses `node:crypto` and `process.env`. Email domain resolution priority in `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, with a shared per-process serial counter across instances. Parser helpers (`resolveKeys`, `isRedundantId`) remain on the root entry.
+Exported runtime values: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `diffLine`, `runCase`, `runChain`, `NotImplemented`, `definePage`; exported types: `DataOptions`, `CaseData`, `CaseChainData`, `CaseSegmentData`, `CaseStepData`, `RunCaseContext`, `StepBody`, `PageRegistry`. `definePage()` returns the action/check registry used by generated Page Object stubs (parity with Python `define_page`). This entry is **Node-only** (not a browser entry), because `data.ts` uses `node:crypto` and `process.env`. Email domain resolution priority in `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, with a shared per-process serial counter across instances. Parser helpers (`resolveKeys`, `isRedundantId`) remain on the root entry.
 
-The parser reports problems with file and line. `atf parse` exits non-zero on problems, and `atf generate` refuses to run on a broken model.
+The parser reports problems with file and line. `atf parse` exits non-zero on problems and leaves the existing `model.json` untouched, and `atf generate` refuses to run on a broken model.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `atf parse` | Parse `*.model.md` into `model/model.json`; print a summary. |
+| `atf parse` | Parse `*.model.md` into `<e2eDir>/model/model.json` (default `e2e/model/model.json`); print a summary. |
 | `atf generate` | Generate Playwright specs and Page Object stubs. |
 | `atf verify` | Fail when generated files differ from the model. |
-| `atf diff` | Show the structural difference from the committed model. |
-| `atf check` | Run the full static pipeline (model, coverage, completeness, minimal set). |
+| `atf diff` | Show the structural difference from the saved `model.json` (`--text` prints the current model). |
+| `atf check` | Run the full static pipeline (model, generated-file drift, completeness, obligations, test-id gate, minimal set). |
 | `atf coverage` | Requirement coverage: case → automation → latest run. |
 | `atf completeness` | Three-level requirement completeness contract. |
 | `atf optimal` | Minimal case set (set cover) and redundant cases. |
@@ -221,31 +223,34 @@ The parser reports problems with file and line. `atf parse` exits non-zero on pr
 | `atf results` | Latest run manifest from Allure results. |
 | `atf utr-lint` | Check requirement text against Simplified Technical English. |
 
-Global option `--config=path` selects the configuration file; the default is `atf.config.mjs` in the working directory.
+The global option `--config=<path>` (or `--config <path>`) selects the configuration file. Without it, `atf` looks for `atf.config.mjs`, `atf.config.js`, or `atf.config.ts` in the working directory (`atf.config.ts` requires Node 22.18+ or `tsx`). `--help`/`-h` and `--version`/`-v` are also available.
 
 ### `atf check`
 
 The static pipeline verifies:
 
 1. The model parses, and every referenced requirement code exists.
-2. Every active UI requirement has at least one case.
-3. Every case is automated and has a meaningful assertion (no weak `expect()`).
-4. Page Object stubs are implemented.
-5. Obligations from requirement text (negative, boundary, branch) are covered.
-6. The case set is close to minimal: redundant cases and coverage gaps.
-7. `data-testid` usage follows the project policy.
+2. Generated specs and Page Object stubs match the model (`--no-verify` skips this check).
+3. Every active UI requirement has at least one case.
+4. Every case is automated and has a meaningful assertion (no weak `expect()`).
+5. Page Object stubs are implemented.
+6. Obligations from requirement text (negative, boundary, branch) are covered; a baseline may pin existing gaps.
+7. `data-testid` usage follows the project policy (`testid-allowlist.json`).
+
+The summary also reports the minimal case set (redundant cases and gaps), and ratchet baselines from `quality.baseline.json` fail on regressions. `--json` prints the result as JSON on stdout and the summary on stderr.
 
 ### `atf utr-lint`
 
-The English analog of the Russian UTR (unified text requirements) skill. It applies a deterministic subset of Simplified Technical English (ASD-STE100) and of the UTR requirement-table structure:
+The English analog of the Russian UTR (simplified technical Russian, based on GOST R 58049-2017) skill. It applies a deterministic subset of Simplified Technical English (ASD-STE100) and of the UTR requirement-table structure:
 
 ```bash
 npx atf utr-lint                    # lint docs/requirements in strict mode
 npx atf utr-lint docs/requirements --mode=normal
 npx atf utr-lint --json
+npx atf utr-lint --warnings-as-errors
 ```
 
-Rules: long sentences, semicolons, passive voice, hedges, contractions, phrasal verbs, nominalizations, plus table-structure checks (row width, malformed codes, empty cells). Exit code 1 on errors. The linter checks form only and never rewrites meaning. See [docs/utr.md](docs/utr.md) for the rule table and for configuring obligation patterns in another language.
+Rules: long sentences, semicolons, passive voice, hedges, contractions, phrasal verbs, nominalizations, plus table-structure checks (row width, malformed codes, empty cells). Exit code 1 on errors, or on any finding with `--warnings-as-errors`. The linter checks form only and never rewrites meaning. See [docs/utr.md](docs/utr.md) for the rule table and for configuring obligation patterns in another language.
 
 ## Requirement documents
 
@@ -265,10 +270,10 @@ The `Check` column is the requirement kind: `UI` for a requirement that an end-t
 
 The `vendor/` directory keeps two MIT-licensed skills, pinned for stability:
 
-- `vendor/russian-utr-skill/` — the Russian UTR skill (Unified Text Requirements, based on GOST R 58049-2017).
+- `vendor/russian-utr-skill/` — the Russian UTR skill (simplified technical Russian, based on GOST R 58049-2017).
 - `vendor/asd-ste100-skill/` — the English analog, based on ASD-STE100 Simplified Technical English, by Dustin Yuchen Teng.
 
-Both are reference material for authors and AI agents. The framework itself does not execute Python: the English linter is native TypeScript.
+Both are reference material for authors and AI agents; the framework does not load them at runtime. `atf utr-lint` is implemented natively in both packages (TypeScript and Python) and does not run the vendored scripts.
 
 See `PROVENANCE.md` in each directory for origin, commit, and license.
 
@@ -287,12 +292,12 @@ pip install "ai-autotest-framework[runtime]"
 # or, from a checkout:
 pip install -e ".[runtime,dev]"
 # or, from the repository tag:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.2.1"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.3.0"
 ```
 
-The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, and `allure-pytest` (plus `playwright`), which the `runtime` extra installs.
+The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, and `allure-pytest` (plus `playwright`), which the `runtime` extra installs. Install Playwright browsers separately with `python -m playwright install chromium`.
 
-Use `atf.config.py` and run the same commands (`atf parse|generate|verify|check|...`; `atf-py` is the same CLI under a non-colliding name when the npm `atf` is also on `PATH`).
+Configuration is `atf.config.py` (`atf.config.json` and `atf.config.toml` on Python 3.11+ are also supported). Run `atf` or `atf-py` (the same CLI under a non-colliding name when the npm `atf` is on `PATH`), or `python -m ai_autotest_framework`, with the same commands (`parse|generate|verify|check|...`). Relative paths resolve against the configuration file.
 See [docs/python.md](docs/python.md) and the runnable [examples/basic-py](examples/basic-py).
 
 ## Allure steps in TypeScript
@@ -304,3 +309,21 @@ import { runCase } from "ai-autotest-framework/step";
 ```
 
 `runCase` wraps each model step and each expectation into its own step when `context.step` is provided. Without `context.step` it still executes actions and checks, but no framework steps are recorded.
+
+### State graph and transitions
+
+A model directory may contain one `*.graph.md` file that declares state nodes
+(URL templates) and explicit transitions. Tables attach to nodes with
+`node:` and `kind: positive|negative`; every node with tables needs both kinds.
+Nodes with `menu: <label>` are reachable from every menu-enabled node in one
+click; a root node without tables is the start state. Table branches may link to
+other scenarios with `-> link: <node> | <table.tcN>, ...`; the framework expands
+links into separate e2e scenarios via shortest routes (at most two redirects),
+starts every generated test with `open()` of the root page, and runs chained
+branches with `runChain` (TypeScript) or `run_chain` with pytest `subtests`
+(Python). Graph Page Objects (`<graph>_graph.py` / `<graph>_graph.ts`) contain
+the menu-click route actions. Legacy `*.model.md` tables with `path:` continue
+to work alongside graph tables during migration.
+
+Requirements with `Screen: /a -> /b` require every screen on the generated
+route; comma-separated screens remain alternatives.

@@ -11,8 +11,17 @@ import ts from "typescript";
 import { keyOf, slug } from "./keys.js";
 import { compareCodePoints, sameText } from "./text.js";
 import { analyzePageObject, readPageModuleText } from "./page-ast.js";
+import { graphPageId } from "./graph.js";
 import { isDataCall } from "./text-model.js";
-import type { ModelCase, ModelTable, ProjectConfig, TestModel } from "./types.js";
+import type {
+    ModelCase,
+    ModelExecution,
+    ModelGraph,
+    ModelStep,
+    ModelTable,
+    ProjectConfig,
+    TestModel,
+} from "./types.js";
 
 const SPEC_HEADER =
     "// GENERATED from the test model. Do not edit: edit the model\n" +
@@ -278,6 +287,192 @@ export function renderPageStub(table: ModelTable, cases: readonly ModelCase[], c
     return lines.join("\n");
 }
 
+
+/// Expected action/check keys of a state-graph Page Object.
+export function expectedGraphKeys(graph: ModelGraph): {
+    actions: Map<string, string>;
+    checks: Map<string, string>;
+} {
+    const actions = new Map<string, string>();
+    const checks = new Map<string, string>();
+    for (const edge of graph.edges ?? []) {
+        for (const step of edge.steps ?? []) {
+            const ak = keyOf(step);
+            if (ak && !actions.has(ak)) actions.set(ak, step.text);
+            for (const exp of step.expects ?? []) {
+                const ck = keyOf(exp);
+                if (ck && !checks.has(ck)) checks.set(ck, exp.text);
+            }
+        }
+    }
+    return { actions, checks };
+}
+
+/// Page Object stubs for graph transitions.
+export function renderGraphPageStub(graph: ModelGraph, config: ProjectConfig): string {
+    const runtime = resolveRuntime(config);
+    const { actions, checks } = expectedGraphKeys(graph);
+    const lines: string[] = [
+        `// Page Object for state graph ${graph.id}.`,
+        `import { NotImplemented } from ${escapeString(runtime.stepImport)};`,
+        `import { definePage } from ${escapeString(runtime.pageImport)};`,
+        "",
+        "export const { actions, checks, action, check } = definePage();",
+        "",
+    ];
+    for (const key of actions.keys()) {
+        lines.push(`action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`);
+    }
+    if (actions.size && checks.size) lines.push("");
+    for (const key of checks.keys()) {
+        lines.push(`check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`);
+    }
+    lines.push("");
+    return lines.join("\n");
+}
+
+function executionUsesData(execution: ModelExecution, caseById: Map<string, ModelCase>): boolean {
+    // Route steps and the branch steps of the segment are both rendered into
+    // the spec, so both decide whether the `Data` import is needed.
+    return execution.segments.some((segment) =>
+        segmentSteps(segment, caseById).some(
+            (step) => isDataCall(step.data) || step.expects.some((e) => isDataCall(e.data)),
+        ),
+    );
+}
+
+function renderStepsLines(steps: readonly ModelStep[], indent: string): string[] {
+    const lines: string[] = [];
+    for (const step of steps) {
+        const explicitId = step.id && step.id !== slug(step.text) ? step.id : null;
+        lines.push(`${indent}{`);
+        lines.push(`${indent}    text: ${escapeString(step.text)},`);
+        if (explicitId) lines.push(`${indent}    id: ${escapeString(explicitId)},`);
+        lines.push(`${indent}    data: ${renderDataExpr(step.data)},`);
+        lines.push(`${indent}    expects: [`);
+        for (const exp of step.expects) {
+            const expId = exp.id && exp.id !== slug(exp.text) ? exp.id : null;
+            lines.push(`${indent}        {`);
+            lines.push(`${indent}            text: ${escapeString(exp.text)},`);
+            if (expId) lines.push(`${indent}            id: ${escapeString(expId)},`);
+            if (exp.data !== undefined && exp.data !== null) lines.push(`${indent}            data: ${renderDataExpr(exp.data)},`);
+            lines.push(`${indent}        },`);
+        }
+        lines.push(`${indent}    ],`);
+        lines.push(`${indent}},`);
+    }
+    return lines;
+}
+
+function segmentSteps(segment: ModelExecution["segments"][number], caseById: Map<string, ModelCase>): ModelStep[] {
+    return [...(segment.routeSteps ?? []), ...(caseById.get(segment.caseId)?.steps ?? [])];
+}
+
+/// Generate the Playwright spec for one table in state-graph mode.
+export function renderGraphSpec(
+    table: ModelTable,
+    executions: readonly ModelExecution[],
+    graph: ModelGraph,
+    cases: readonly ModelCase[],
+    config: ProjectConfig,
+): string {
+    const runtime = resolveRuntime(config);
+    const caseById = new Map(cases.map((item) => [item.id, item]));
+    const usesData = executions.some((execution) => executionUsesData(execution, caseById));
+    const graphImport = pagesImportSpecifier(config, graphPageId(graph));
+    const tableIds: string[] = [];
+    for (const execution of executions) {
+        for (const segment of execution.segments) {
+            const tableId = caseById.get(segment.caseId)?.table;
+            if (tableId && !tableIds.includes(tableId)) tableIds.push(tableId);
+        }
+    }
+    if (!tableIds.includes(table.id)) tableIds.unshift(table.id);
+    const lines: string[] = [
+        SPEC_HEADER,
+        `// State graph: ${graph.id} | start: ${graph.start}`,
+        "",
+        `import { test } from ${escapeString(runtime.fixturesImport)};`,
+        'import * as allure from "allure-js-commons";',
+        "",
+    ];
+    tableIds.forEach((tableId, idx) => {
+        lines.push(
+            `import { actions as tableActions${idx}, checks as tableChecks${idx} } from ${escapeString(pagesImportSpecifier(config, tableId))};`,
+        );
+    });
+    lines.push(
+        `import { actions as graphActions } from ${escapeString(graphImport)};`,
+        `import { runCase, runChain } from ${escapeString(runtime.stepImport)};`,
+        `import { ${runtime.openImport.fn} } from ${escapeString(runtime.openImport.from)};`,
+    );
+    if (usesData) lines.push(`import { Data } from ${escapeString(runtime.dataImport)};`);
+    const actionParts = ["...graphActions", ...tableIds.map((_, idx) => `...tableActions${idx}`)];
+    const checkParts = tableIds.map((_, idx) => `...tableChecks${idx}`);
+    lines.push(
+        "",
+        `const actions = new Map([${actionParts.join(", ")}]);`,
+        `const checks = new Map([${checkParts.join(", ")}]);`,
+        "",
+    );
+    lines.push(`test.describe(${escapeString(table.id)}, () => {`);
+    for (const execution of executions) {
+        const roles = execution.roles.length ? execution.roles : table.roles;
+        const primary = resolveFixtureForRoles(roles, config);
+        const fixtures = [...new Set([...runtime.baseFixtures, primary])];
+        const pageExpr = `${primary}.page ?? ${primary}`;
+        const contextEntries = contextEntriesFor(fixtures);
+        const tags = [`@${table.id}`, ...execution.reqs.map((r) => `@${r}`), ...execution.tags.map((t) => `@${t}`)];
+        const testName = execution.title ? `${execution.id}: ${execution.title}` : execution.id;
+        lines.push(`    test(${escapeString(testName)}, { tag: ${JSON.stringify(tags)} }, async ({ ${fixtures.join(", ")} }) => {`);
+        for (const epic of execution.epics) lines.push(`        await allure.label("epic", ${escapeString(epic)});`);
+        for (const feat of execution.features) lines.push(`        await allure.label("feature", ${escapeString(feat)});`);
+        for (const req of execution.reqs) lines.push(`        await allure.label("story", ${escapeString(req)});`);
+        lines.push(`        await allure.label("tc", ${escapeString(execution.id)});`);
+        lines.push("        const data = {");
+        lines.push("            segments: [");
+        for (const segment of execution.segments) {
+            // Every segment resolves its steps against its own table Page Object
+            // (plus the graph transitions), so two tables of a chain may declare
+            // the same key without overriding each other.
+            const segmentTableId = caseById.get(segment.caseId)?.table;
+            const segmentTableIndex = segmentTableId ? tableIds.indexOf(segmentTableId) : -1;
+            const segmentActions = ["...graphActions"];
+            const segmentChecks: string[] = [];
+            if (segmentTableIndex >= 0) {
+                segmentActions.push(`...tableActions${segmentTableIndex}`);
+                segmentChecks.push(`...tableChecks${segmentTableIndex}`);
+            }
+            lines.push("                {");
+            lines.push(`                    name: ${escapeString(segment.caseId)},`);
+            lines.push("                    steps: [");
+            lines.push(...renderStepsLines(segmentSteps(segment, caseById), "                        "));
+            lines.push("                    ],");
+            lines.push(`                    actions: new Map([${segmentActions.join(", ")}]),`);
+            lines.push(`                    checks: new Map([${segmentChecks.join(", ")}]),`);
+            lines.push("                },");
+        }
+        lines.push("            ],");
+        lines.push("        };");
+        if (graph.startUrl) {
+            lines.push(`        await ${runtime.openImport.fn}(${pageExpr}, ${escapeString(graph.startUrl)});`);
+        }
+        const stepExpr = "step: (name, body) => allure.step(name, body)";
+        if (execution.segments.length > 1) {
+            lines.push(
+                `        await runChain(data, { actions, checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ${stepExpr} });`,
+            );
+        } else {
+            lines.push(
+                `        await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ${stepExpr} });`,
+            );
+        }
+        lines.push("    });", "");
+    }
+    lines.push("});", "");
+    return lines.join("\n");
+}
+
 /// Write specs and missing Page Object stubs (existing implementations are preserved).
 export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): string[] {
     const written: string[] = [];
@@ -287,43 +482,60 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
     for (const table of model.tables) {
         const cases = model.tc.filter((c) => c.table === table.id);
         const specPath = join(config.paths.specsDir, `${table.id}.spec.ts`);
-        const specText = renderSpec(table, cases, config);
+        const specText = model.graph && table.node
+            ? renderGraphSpec(
+                  table,
+                  (model.executions ?? []).filter((item) => item.table === table.id),
+                  model.graph,
+                  model.tc,
+                  config,
+              )
+            : renderSpec(table, cases, config);
         if (!existsSync(specPath) || !sameText(readFileSync(specPath, "utf8"), specText)) {
             writeFileSync(specPath, specText, "utf8");
             written.push(specPath);
         }
-
         const pagePath = join(config.paths.pagesDir, `${table.id}.ts`);
-        if (!existsSync(pagePath)) {
-            writeFileSync(pagePath, renderPageStub(table, cases, config), "utf8");
-            written.push(pagePath);
-        } else {
-            const fullText = readPageModuleText(config.paths.pagesDir, table.id);
-            const declared = declaredPageKeys(fullText);
-            const expected = expectedTableKeys(cases);
-            const additions: string[] = [];
-            for (const key of expected.actions.keys()) {
-                if (!declared.action.has(key)) {
-                    additions.push(
-                        `action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
-                    );
-                }
-            }
-            for (const key of expected.checks.keys()) {
-                if (!declared.check.has(key)) {
-                    additions.push(
-                        `check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
-                    );
-                }
-            }
-            if (additions.length) {
-                const current = readFileSync(pagePath, "utf8").trimEnd();
-                writeFileSync(pagePath, `${current}\n\n${additions.join("\n")}\n`, "utf8");
-                written.push(pagePath);
-            }
-        }
+        appendPageStubs(pagePath, table.id, expectedTableKeys(cases), renderPageStub(table, cases, config), written);
+    }
+    if (model.graph) {
+        const id = graphPageId(model.graph);
+        const pagePath = join(config.paths.pagesDir, `${id}.ts`);
+        appendPageStubs(pagePath, id, expectedGraphKeys(model.graph), renderGraphPageStub(model.graph, config), written);
     }
     return written;
+}
+
+function appendPageStubs(
+    pagePath: string,
+    id: string,
+    expected: { actions: Map<string, string>; checks: Map<string, string> },
+    stubText: string,
+    written: string[],
+): void {
+    if (!existsSync(pagePath)) {
+        writeFileSync(pagePath, stubText, "utf8");
+        written.push(pagePath);
+        return;
+    }
+    const fullText = readPageModuleText(join(pagePath, ".."), id);
+    const declared = declaredPageKeys(fullText);
+    const additions: string[] = [];
+    for (const key of expected.actions.keys()) {
+        if (!declared.action.has(key)) {
+            additions.push(`action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`);
+        }
+    }
+    for (const key of expected.checks.keys()) {
+        if (!declared.check.has(key)) {
+            additions.push(`check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`);
+        }
+    }
+    if (additions.length) {
+        const current = readFileSync(pagePath, "utf8").trimEnd();
+        writeFileSync(pagePath, `${current}\n\n${additions.join("\n")}\n`, "utf8");
+        written.push(pagePath);
+    }
 }
 
 /// Reconcile generated `specs/` and `pages/` with the model without writing to disk.
@@ -336,7 +548,15 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         const specName = `${table.id}.spec.ts`;
         expectedSpecs.add(specName);
         const specPath = join(config.paths.specsDir, specName);
-        const expectedSpec = renderSpec(table, cases, config);
+        const expectedSpec = model.graph && table.node
+            ? renderGraphSpec(
+                  table,
+                  (model.executions ?? []).filter((item) => item.table === table.id),
+                  model.graph,
+                  model.tc,
+                  config,
+              )
+            : renderSpec(table, cases, config);
         if (!existsSync(specPath)) {
             drift.push(`missing spec: ${specName}`);
         } else if (!sameText(readFileSync(specPath, "utf8"), expectedSpec)) {
@@ -361,6 +581,29 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         }
         for (const key of declared.check) {
             if (!expected.checks.has(key)) drift.push(`${table.id}.ts: extra check("${key}")`);
+        }
+    }
+
+    if (model.graph) {
+        const id = graphPageId(model.graph);
+        const fullPageText = readPageModuleText(config.paths.pagesDir, id);
+        const expected = expectedGraphKeys(model.graph);
+        if (!fullPageText) {
+            drift.push(`missing graph Page Object: ${id}.ts`);
+        } else {
+            const declared = declaredPageKeys(fullPageText);
+            for (const key of expected.actions.keys()) {
+                if (!declared.action.has(key)) drift.push(`${id}.ts: missing action("${key}")`);
+            }
+            for (const key of expected.checks.keys()) {
+                if (!declared.check.has(key)) drift.push(`${id}.ts: missing check("${key}")`);
+            }
+            for (const key of declared.action) {
+                if (!expected.actions.has(key)) drift.push(`${id}.ts: extra action("${key}")`);
+            }
+            for (const key of declared.check) {
+                if (!expected.checks.has(key)) drift.push(`${id}.ts: extra check("${key}")`);
+            }
         }
     }
 

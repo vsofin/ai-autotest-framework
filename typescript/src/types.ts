@@ -58,9 +58,16 @@ export interface ModelState {
     image?: string | null;
 }
 
+export interface ModelLink {
+    node: string;
+    cases: string[];
+}
+
 export interface ModelTable {
     id: string;
     title: string;
+    node?: string | null;
+    kind?: "positive" | "negative" | null;
     sheet: string;
     epic?: string | null;
     feature?: string | null;
@@ -87,13 +94,73 @@ export interface ModelCase {
     roles: string[];
     tags: string[];
     steps: ModelStep[];
+    links?: ModelLink[];
     path?: string[];
 }
 
+export interface ModelNode {
+    id: string;
+    title: string;
+    url: string;
+    menu: string;
+    menuSource?: boolean | null;
+    start?: boolean;
+    afterAuth?: boolean;
+    line?: number;
+}
+
+export interface ModelEdge {
+    id: string;
+    source: string;
+    target: string;
+    steps: ModelStep[];
+    auto?: boolean;
+    order?: number;
+    line?: number;
+}
+
+export interface ModelSegment {
+    node: string;
+    caseId: string;
+    routeSteps: ModelStep[];
+}
+
+export interface ModelExecution {
+    id: string;
+    name: string;
+    table: string;
+    sourceCase: string;
+    caseIds: string[];
+    segments: ModelSegment[];
+    title: string;
+    reqs: string[];
+    epics: string[];
+    features: string[];
+    roles: string[];
+    tags: string[];
+    links: number;
+    path: string[];
+    states: ModelState[];
+}
+
+export interface ModelGraph {
+    id: string;
+    start: string;
+    afterAuth: string;
+    startUrl?: string;
+    file?: string;
+    nodes: ModelNode[];
+    edges: ModelEdge[];
+    routes?: Record<string, string[]>;
+    edgeSteps?: Array<{ text: string; id: string; data?: string | null }>;
+}
+
 export interface TestModel {
-    format: "states" | "text" | "legacy";
+    format: "states" | "text" | "legacy" | "graph";
     tables: ModelTable[];
     tc: ModelCase[];
+    graph?: ModelGraph;
+    executions?: ModelExecution[];
 }
 
 export interface CodeReqRef {

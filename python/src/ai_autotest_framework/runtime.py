@@ -128,6 +128,53 @@ def run_case(
                 check(context, expectation.get("data"))
 
 
+
+
+def run_chain(
+    data: dict[str, Any],
+    *,
+    page: Any,
+    actions: dict[str, Callable[..., Any]],
+    checks: dict[str, Callable[..., Any]],
+    subtests: Any = None,
+    **context_values: Any,
+) -> None:
+    """Run a graph e2e chain: route + branch segments, optionally as subtests.
+
+    `data` contains ``segments``, each with ``name`` and ``steps``.  When a
+    link chain is executed with pytest-subtests, every segment is wrapped in
+    its own subtest so a failed branch does not prevent the next linked
+    scenario from running.
+    """
+    context = PageContext(page=page, **context_values)
+
+    def case_step(title: str):
+        return _allure.step(title) if _allure is not None else nullcontext()
+
+    for segment in data.get("segments", []):
+        name = segment.get("name") or "segment"
+        # A segment may carry its own Page Object maps, so two tables of a chain
+        # can declare the same key without overriding each other.
+        segment_actions = segment.get("actions") or actions
+        segment_checks = segment.get("checks") or checks
+        wrapper = subtests.test(msg=name) if subtests is not None else nullcontext()
+        with wrapper:
+            for step in segment.get("steps", []):
+                key = step.get("id") or slug(step.get("text", ""))
+                action = segment_actions.get(key)
+                if action is None:
+                    raise NotImplementedStep(f"not implemented: {key}")
+                with case_step(step.get("text") or key):
+                    action(context, step.get("data"))
+                for expectation in step.get("expects", []):
+                    check_key = expectation.get("id") or slug(expectation.get("text", ""))
+                    check = segment_checks.get(check_key)
+                    if check is None:
+                        raise NotImplementedStep(f"not implemented: {check_key}")
+                    with case_step(expectation.get("text") or check_key):
+                        check(context, expectation.get("data"))
+
+
 __all__ = [
     "Data",
     "GENERATORS",
@@ -141,6 +188,7 @@ __all__ = [
     "normalize_eol",
     "open_page",
     "run_case",
+    "run_chain",
     "same_text",
     "slug",
     "transliterate",

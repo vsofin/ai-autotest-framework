@@ -10,10 +10,10 @@ The repository ships two implementations of the same contract:
   `python -m ai_autotest_framework`. Use `atf-py` when the npm `atf` binary is
   also on `PATH` (both packages expose an `atf` command).
 
-Both share the Markdown requirements format, the `*.model.md` DSL, the JSON
-artifacts, and all CLI commands (`parse`, `generate`, `verify`, `diff`, `check`,
-`coverage`, `completeness`, `optimal`, `traceability`, `manifest`, `results`,
-`utr-lint`).
+Both share the Markdown requirements format, the `*.model.md` DSL, the
+state-graph `*.graph.md` format, the JSON artifacts, and all CLI commands
+(`parse`, `generate`, `verify`, `diff`, `check`, `coverage`, `completeness`,
+`optimal`, `traceability`, `manifest`, `results`, `utr-lint`).
 
 Repository layout: `typescript/src` + `typescript/tests` for the TypeScript
 port, `python/src/ai_autotest_framework` + `python/tests` for the Python port.
@@ -34,8 +34,8 @@ pip install "ai-autotest-framework[runtime]"
 pip install -e ".[runtime,dev]"
 ```
 
-`runtime` installs `pytest`, `pytest-playwright`, `playwright`, and
-`allure-pytest`; the framework core itself has no third-party dependencies.
+`runtime` installs `pytest`, `pytest-playwright`, `playwright`, `allure-pytest`,
+and `pytest-subtests`; the framework core itself has no third-party dependencies.
 Playwright browsers still need `python -m playwright install chromium`.
 
 ## Configuration: `atf.config.py`
@@ -99,6 +99,26 @@ are also supported. Relative paths are resolved against the configuration file.
   file routers;
 - `scan_unit_requirement_refs(dirs, root)` — scans `# req: CODE-1, CODE-2`
   comments (and TypeScript test names) for `reference` requirements.
+
+## State graph model in Python
+
+Python projects use the shared `*.graph.md` format together with graph tables.
+Tables declare `node:` and `kind: positive|negative`; each node with tables has a
+positive and a negative table. A graph spec:
+
+- starts with `open()` of the root page URL;
+- performs route steps from the graph Page Object (`<graph>_graph.py`) — menu
+  clicks or explicit edge actions;
+- merges actions/checks from every table referenced by a link chain;
+- uses `run_case` for a single branch and `run_chain` with the pytest
+  `subtests` fixture for chains created by `-> link: <node> | <table.tcN>, ...`.
+
+Legacy `*.model.md` tables with `path:` continue to generate legacy specs and
+Page Objects, so migration can be incremental. `atf parse`, `generate`, `verify`
+and `completeness` support both table kinds.
+
+Runtime helpers (`ai_autotest_framework.runtime`): `define_page`, `run_case`,
+`run_chain`, `open_page`, `Data`, `key_of`, `slug`, `transliterate`.
 
 ## Generated files
 

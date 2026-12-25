@@ -11,6 +11,7 @@ import { checkRatchet, readBaseline } from "./baseline.js";
 import { evaluateTestIdPolicy, readTestIdPolicy, type TestIdGateResult } from "./testid-gate.js";
 import { keyOf } from "./keys.js";
 import { verifyGeneratedFiles } from "./codegen.js";
+import { graphPageId, routeKeysByCase } from "./graph.js";
 import { analyzePageObject, extractUsedTestIds, readPageModuleText, type PageAnalysis } from "./page-ast.js";
 import {
     checkRetiredCodes,
@@ -228,6 +229,11 @@ export function runCoreCheck(
     for (const table of model.tables) {
         pages.set(table.id, analyzePageObject(readPageModuleText(config.paths.pagesDir, table.id)));
     }
+    const graphId = model.graph ? graphPageId(model.graph) : null;
+    if (graphId) {
+        pages.set(graphId, analyzePageObject(readPageModuleText(config.paths.pagesDir, graphId)));
+    }
+    const routeKeys = routeKeysByCase(model);
 
     const casesByReq = new Map<string, ModelCase[]>();
     for (const tc of model.tc) {
@@ -311,6 +317,29 @@ export function runCoreCheck(
                         caseOk = false;
                         weakChecks += 1;
                         seen.add(`${code}: weak check without a real expect (${tc.table}:${checkKey})`);
+                    }
+                }
+            }
+            // Route steps of a state graph run through the graph Page Object.
+            const route = routeKeys.get(tc.id);
+            if (route) {
+                const graphPage = graphId ? pages.get(graphId) : undefined;
+                for (const actionKey of route.actions) {
+                    const info = graphPage?.actions.get(actionKey);
+                    if (!info || info.status !== "implemented") {
+                        caseOk = false;
+                        seen.add(`${code}: graph Page Object action is not implemented (${graphId}:${actionKey})`);
+                    }
+                }
+                for (const checkKey of route.checks) {
+                    const info = graphPage?.checks.get(checkKey);
+                    if (!info || info.status === "stub") {
+                        caseOk = false;
+                        seen.add(`${code}: graph Page Object check is not implemented (${graphId}:${checkKey})`);
+                    } else if (info.status === "weak") {
+                        caseOk = false;
+                        weakChecks += 1;
+                        seen.add(`${code}: weak check without a real expect (${graphId}:${checkKey})`);
                     }
                 }
             }

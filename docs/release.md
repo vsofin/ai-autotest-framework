@@ -83,7 +83,7 @@ npm publish --access public
    - Repository: `ai-autotest-framework`;
    - Workflow filename: `release.yml`;
    - Allowed actions: включите `npm publish` (для новых конфигураций по умолчанию разрешён только `npm stage publish`).
-5. Новая конфигурация trusted publisher действует 2 дня: в этот срок нужно успешно опубликовать следующую версию через workflow (например, `v0.2.1`), иначе конфигурацию придётся удалить и создать заново.
+5. Новая конфигурация trusted publisher действует 2 дня: в этот срок нужно успешно опубликовать следующую версию через workflow (например, `v0.3.0`), иначе конфигурацию придётся удалить и создать заново.
 6. После этого `publish-npm` работает без секретов: job выдаёт `permissions: id-token: write`, npm CLI (>= 11.5.1, Node >= 22.14) автоматически получает OIDC-токен GitHub Actions, а provenance создаётся автоматически. Секрет `NPM_TOKEN` больше не нужен — удалите его из Settings → Secrets and variables → Actions. Когда trusted publishing заработает, в настройках пакета можно выбрать Settings → Publishing access → Require two-factor authentication and disallow tokens.
 
 Granular access token с bypass 2FA ещё можно использовать для прямой публикации до 28 февраля 2027 года, но npm прекращает поддержку такой публикации; для автоматических релизов используйте trusted publishing.

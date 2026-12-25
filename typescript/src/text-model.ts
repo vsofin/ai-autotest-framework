@@ -18,6 +18,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { GENERATORS } from "./data.js";
+import { attachGraphModel, parseGraphFile } from "./graph.js";
 import { isRedundantId, resolveKeys } from "./keys.js";
 import { REQUIREMENT_CODE, epicOf } from "./requirements.js";
 import { compareCodePoints } from "./text.js";
@@ -25,6 +26,8 @@ import type {
     EpicCatalog,
     ModelCase,
     ModelExpectation,
+    ModelGraph,
+    ModelLink,
     ModelSource,
     ModelState,
     ModelStep,
@@ -34,7 +37,7 @@ import type {
 } from "./types.js";
 
 const STEPS_MAX = 25;
-const TABLE_ID_RE = /^[a-z0-9]+(\.[a-z0-9_-]+)*$/;
+const TABLE_ID_RE = /^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$/;
 const DATA_CALL_RE = /^Data\.([a-z][a-z0-9_]*)\(\s*[^()]*\)$/;
 const EXPLICIT_ID_RE = /\s+#([a-z][a-z0-9_-]*)$/;
 const TRAILING_REQS_RE = /\s+\[([^\]]+)\]$/;
@@ -48,7 +51,7 @@ function dataCallName(text: string): string | null {
 }
 
 /// Parse the data value after ` | `: a JSON string, `Data.<gen>(...)` or a bare literal.
-function parseDataToken(
+export function parseDataToken(
     raw: string,
     where: string,
     problems: string[],
@@ -81,7 +84,7 @@ function formatDataToken(data: string): string {
 }
 
 /// Split the trailing ` | <data>` off a step/expectation line.
-function splitDataSuffix(line: string): { head: string; rawData: string | null } {
+export function splitDataSuffix(line: string): { head: string; rawData: string | null } {
     const idx = line.lastIndexOf(" | ");
     if (idx < 0) return { head: line.trim(), rawData: null };
     return { head: line.slice(0, idx).trim(), rawData: line.slice(idx + 3).trim() };
@@ -102,7 +105,7 @@ function splitTrailingReqs(text: string): { head: string; reqs: string[] } {
 }
 
 /// Split the optional trailing `#explicit-id`.
-function splitExplicitId(text: string): { head: string; id: string | null } {
+export function splitExplicitId(text: string): { head: string; id: string | null } {
     const match = EXPLICIT_ID_RE.exec(text);
     if (!match) return { head: text, id: null };
     return { head: text.slice(0, match.index).trim(), id: match[1] };
@@ -149,6 +152,8 @@ export function parseTextModelFile(
 
     let tableId = "";
     let tableTitle = "";
+    let nodeId = "";
+    let tableKind = "";
     let roles: string[] = [];
     let tableTags: string[] = [];
     let states: ModelState[] = [];
@@ -160,6 +165,7 @@ export function parseTextModelFile(
         reqs: string[];
         tags: string[];
         line: number;
+        links: ModelLink[];
         steps: Array<{
             text: string;
             override: string | null;
@@ -222,7 +228,7 @@ export function parseTextModelFile(
             if (!reqs.length) {
                 problems.push(`${where}: case tc${num} has no requirement codes in [CODE, ...]`);
             }
-            currentCase = { num, title, reqs, tags: [...new Set([...tableTags, ...tags])], line: lineNum, steps: [] };
+            currentCase = { num, title, reqs, tags: [...new Set([...tableTags, ...tags])], line: lineNum, links: [], steps: [] };
             rawCases.push(currentCase);
             currentStep = null;
             continue;
@@ -236,6 +242,8 @@ export function parseTextModelFile(
                 const val = meta[2].trim();
                 if (key === "title") tableTitle = val;
                 else if (key === "sheet") sheetName = val;
+                else if (key === "node") nodeId = val;
+                else if (key === "kind" || key === "table-kind" || key === "table_kind") tableKind = val.trim().toLowerCase();
                 else if (key === "role" || key === "roles") {
                     roles = val
                         .split(",")
@@ -254,6 +262,33 @@ export function parseTextModelFile(
                 continue;
             }
             problems.push(`${where}: unexpected line outside a case "${trimmed}"`);
+            continue;
+        }
+
+        // Scenario link: `-> link: <node> [| <case-id>, ...]`.
+        if (trimmed.startsWith("->")) {
+            if (!currentCase) {
+                problems.push(`${where}: scenario link without a case`);
+                continue;
+            }
+            const match = /^->\s*link:\s*(.+)$/.exec(trimmed);
+            if (!match) {
+                problems.push(`${where}: expected "-> link: <node> [| <case-id>, ...]"`);
+                continue;
+            }
+            const rawLink = match[1].trim();
+            const pipe = rawLink.indexOf("|");
+            const targetNode = (pipe >= 0 ? rawLink.slice(0, pipe) : rawLink).trim();
+            const casesPart = pipe >= 0 ? rawLink.slice(pipe + 1) : "";
+            const targetCases = casesPart
+                .split(",")
+                .map((item) => item.trim())
+                .filter(Boolean);
+            if (!targetNode) {
+                problems.push(`${where}: link requires a target node`);
+                continue;
+            }
+            currentCase.links.push({ node: targetNode, cases: targetCases });
             continue;
         }
 
@@ -377,6 +412,8 @@ export function parseTextModelFile(
     const table: ModelTable = {
         id: tableId,
         title: tableTitle || `Table: ${tableId}`,
+        node: nodeId || null,
+        kind: (tableKind || null) as "positive" | "negative" | null,
         sheet,
         epic: tableMeta.epics.length === 1 ? tableMeta.epics[0] : null,
         feature: tableMeta.features.length === 1 ? tableMeta.features[0] : null,
@@ -414,6 +451,8 @@ export function parseTextModelFile(
             id: `${tableId}.tc${rawCase.num}`,
             num: rawCase.num,
             table: tableId,
+            node: nodeId || null,
+            links: rawCase.links,
             title: rawCase.title,
             sheet,
             epic: meta.epics[0] ?? null,
@@ -479,6 +518,26 @@ export function loadTextModelDir(
         tc.push(...parsed.cases);
     }
 
+    const graphFiles = readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".graph.md"))
+        .map((entry) => entry.name)
+        .sort(compareCodePoints);
+    let graph: ModelGraph | undefined;
+    let executions: import("./types.js").ModelExecution[] = [];
+    if (graphFiles.length) {
+        if (graphFiles.length > 1) {
+            problems.push(`only one graph file is supported in ${dir}; found ${graphFiles.length}`);
+        }
+        const parsedGraph = parseGraphFile(readFileSync(join(dir, graphFiles[0]), "utf8"), graphFiles[0]);
+        problems.push(...parsedGraph.problems);
+        if (parsedGraph.graph) {
+            const attached = attachGraphModel(parsedGraph.graph, tables, tc, graphFiles[0]);
+            problems.push(...attached.problems);
+            graph = attached.graph;
+            executions = attached.executions;
+        }
+    }
+
     // Check UI requirement coverage (except deferred epics).
     if (requirements) {
         const covered = new Set(tc.flatMap((item) => item.reqs));
@@ -489,7 +548,15 @@ export function loadTextModelDir(
         }
     }
 
-    return { model: { format: "text", tables, tc }, problems };
+    return {
+        model: {
+            format: graph ? "graph" : "text",
+            tables,
+            tc,
+            ...(graph ? { graph, executions } : {}),
+        },
+        problems,
+    };
 }
 
 /// Create a `ModelSource` for a `*.model.md` directory.
@@ -529,6 +596,8 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
     if (table.title && table.title !== `Table: ${table.id}`) {
         lines.push(`title: ${table.title}`);
     }
+    if (table.node) lines.push(`node: ${table.node}`);
+    if (table.kind) lines.push(`kind: ${table.kind}`);
     if (table.sheet && table.sheet !== table.roles[0]) {
         lines.push(`sheet: ${table.sheet}`);
     }
@@ -568,6 +637,9 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
                 const expDataPart = exp.data !== null && exp.data !== undefined ? ` | ${formatDataToken(exp.data)}` : "";
                 lines.push(`  => ${exp.text}${expIdPart}${expReqPart}${expDataPart}`);
             }
+        }
+        for (const link of item.links ?? []) {
+            lines.push(`  -> link: ${link.node}${link.cases.length ? ` | ${link.cases.join(", ")}` : ""}`);
         }
     }
 

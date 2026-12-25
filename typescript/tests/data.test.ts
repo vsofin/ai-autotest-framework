@@ -98,6 +98,7 @@ test("runtime entry exposes explicit runtime exports without parser/AST dependen
         "keyOf",
         "normalizeEol",
         "runCase",
+        "runChain",
         "sameText",
         "slug",
         "transliterate",

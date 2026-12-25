@@ -21,7 +21,10 @@ from .baseline import check_ratchet, read_baseline, update_baseline
 from .cli_options import option_flag, option_string, parse_cli_options
 from .codegen import (
     declared_page_keys,
+    expected_graph_keys,
     expected_table_keys,
+    render_graph_page_stub,
+    render_graph_spec,
     render_page_stub,
     render_spec,
     verify_generated_files,
@@ -69,6 +72,7 @@ from .coverage import (
     format_table as format_coverage_table,
 )
 from .data import GENERATORS, Data, create_data
+from .graph import parse_graph_file
 from .keys import is_redundant_id, key_of, resolve_keys, slug, transliterate
 from .manifest import build_requirements_manifest, manifest_command, write_requirements_manifest
 from .model_view import (
@@ -161,7 +165,7 @@ from .utr_obligations import (
     extract_obligations as extract_utr_obligations,
 )
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 __all__ = [
     "CONFIG_NAMES",
@@ -246,8 +250,12 @@ __all__ = [
     "option_string",
     "page_file_stem",
     "parse_cli_options",
+    "expected_graph_keys",
+    "parse_graph_file",
     "parse_requirement_code",
     "parse_text_model_file",
+    "render_graph_page_stub",
+    "render_graph_spec",
     "python_declared_page_keys",
     "read_allure_cases",
     "read_allure_results",

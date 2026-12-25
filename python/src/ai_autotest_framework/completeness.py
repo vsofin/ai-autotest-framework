@@ -12,6 +12,7 @@ from .app_source import normalize_route
 from .baseline import check_ratchet, read_baseline, update_baseline
 from .cli_options import parse_cli_options
 from .coverage import read_model_json
+from .graph import graph_page_id, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
 from .page_ast import analyze_page_object, extract_used_test_ids
@@ -75,6 +76,11 @@ def analyze_completeness(
         for code in tc.get("reqs", []):
             cases_by_req.setdefault(code, []).append(tc)
 
+    # Route steps of a state graph run through the graph Page Object.
+    route_keys = route_keys_by_case(model)
+    graph_id = graph_page_id(model["graph"]) if model.get("graph") else None
+    graph_page = pages.get(graph_id) if graph_id else None
+
     def is_case_real_automated(tc: dict[str, Any]) -> dict[str, Any]:
         page = pages.get(tc.get("table", ""))
         if not page:
@@ -93,6 +99,21 @@ def analyze_completeness(
                 elif info.get("status") == "weak":
                     ok = False
                     weak.append(f"{tc.get('table')}:{check_key}")
+        route = route_keys.get(tc.get("id", ""))
+        if route:
+            if not graph_page:
+                ok = False
+            else:
+                for key in route["actions"]:
+                    if (graph_page.get("actions", {}).get(key) or {}).get("status") != "implemented":
+                        ok = False
+                for key in route["checks"]:
+                    info = graph_page.get("checks", {}).get(key)
+                    if not info or info.get("status") == "stub":
+                        ok = False
+                    elif info.get("status") == "weak":
+                        ok = False
+                        weak.append(f"{graph_id}:{key}")
         return {"ok": ok, "weak": weak}
 
     def stub_keys_of(tc: dict[str, Any]) -> list[str]:
@@ -112,6 +133,16 @@ def analyze_completeness(
             for exp in step.get("expects", []):
                 if is_stub(key_of(exp), True):
                     keys.append(f"check:{key_of(exp)}")
+        route = route_keys.get(tc.get("id", ""))
+        if route:
+            for key in route["actions"]:
+                info = (graph_page or {}).get("actions", {}).get(key)
+                if not info or info.get("status") == "stub":
+                    keys.append(f"action:{key}")
+            for key in route["checks"]:
+                info = (graph_page or {}).get("checks", {}).get(key)
+                if not info or info.get("status") == "stub":
+                    keys.append(f"check:{key}")
         return sorted(set(keys))
 
     rows: list[dict[str, Any]] = []
@@ -170,44 +201,66 @@ def analyze_completeness(
             if not role_known:
                 hard_defects.append(f"{code}: {role_issue}")
 
-        req_screens = [
-            normalize_route(token)
-            for token in re.split(r"[,\s]+", str(req.get("screen") or ""))
-            if token
-        ]
-        req_screens = [screen for screen in req_screens if screen.startswith("/")]
+        raw_screen = str(req.get("screen") or "")
+        screen_groups: list[list[str]] = []
+        for chain_part in re.split(r"\s*->\s*", raw_screen):
+            tokens = [
+                normalize_route(token)
+                for token in re.split(r"[,\s]+", chain_part)
+                if token
+            ]
+            tokens = [screen for screen in tokens if screen.startswith("/")]
+            if tokens:
+                screen_groups.append(tokens)
+        req_screens = [screen for group in screen_groups for screen in group]
+        screen_dynamic = any(":param" in screen or "{" in screen for screen in req_screens)
         screen_covered = True
         screen_known = False
-        screen_dynamic = any(":param" in screen for screen in req_screens)
+        executions_by_case: dict[str, list[dict[str, Any]]] = {}
+        for execution in model.get("executions") or []:
+            execution_source = execution.get("sourceCase") or (execution.get("caseIds") or [None])[0]
+            if execution_source:
+                executions_by_case.setdefault(str(execution_source), []).append(execution)
         if req.get("kind") == "UI" and not is_deferred_req and cases and req_screens:
             case_urls: set[str] = set()
             for tc in cases:
                 table = tables_by_id.get(tc.get("table"))
-                for state in (table or {}).get("states") or []:
+                table_states = (table or {}).get("states") or []
+                execution_states: list[dict[str, Any]] = []
+                for execution in executions_by_case.get(tc.get("id", ""), []):
+                    execution_states.extend(execution.get("states") or [])
+                for state in (execution_states or table_states):
                     if state.get("url"):
                         case_urls.add(normalize_route(state["url"]))
-            if screen_dynamic:
-                parents = [re.sub(r"/:param.*$", "", screen) for screen in req_screens]
-                parents = [parent for parent in parents if parent and parent != "/"]
-                screen_covered = not parents or any(
-                    url == parent or url.startswith(f"{parent}/") for parent in parents for url in case_urls
-                )
-                if not screen_covered:
+
+            def screen_matches(screen: str, known_urls: set[str] = case_urls) -> bool:
+                if ":param" in screen or "{" in screen:
+                    parent = re.sub(r"(:\w+|\{[^}]+\}).*$", "", screen)
+                    if not parent or parent == "/":
+                        return True
+                    return any(url == parent or url.startswith(f"{parent}/") for url in known_urls)
+                return screen in known_urls
+
+            # Comma-separated screens in one group are alternatives (legacy);
+            # a chain `A -> B` requires every screen on the generated route.
+            missing: list[str] = []
+            for group in screen_groups:
+                if not any(screen_matches(screen) for screen in group):
+                    missing.extend(group)
+            screen_covered = not missing
+            if not screen_covered:
+                if any(":param" in screen or "{" in screen for screen in missing):
                     issue = (
-                        f"dynamic screen {', '.join(req_screens)} is unreachable from the state paths "
+                        f"dynamic screen {', '.join(missing)} is unreachable from the case state paths "
                         f"([{', '.join(sorted(case_urls))}])"
                     )
-                    screen_known = bool((known_issues.get("screenMismatches") or {}).get(code))
-                    issues.append(f"[known] {issue}" if screen_known else issue)
-            else:
-                screen_covered = any(screen in case_urls for screen in req_screens)
-                if not screen_covered:
+                else:
                     issue = (
-                        f"screen {', '.join(req_screens)} does not occur in the case state paths "
+                        f"screen {', '.join(missing)} does not occur in the case state paths "
                         f"([{', '.join(sorted(case_urls))}])"
                     )
-                    screen_known = bool((known_issues.get("screenMismatches") or {}).get(code))
-                    issues.append(f"[known] {issue}" if screen_known else issue)
+                screen_known = bool((known_issues.get("screenMismatches") or {}).get(code))
+                issues.append(f"[known] {issue}" if screen_known else issue)
 
         if weak_checks:
             weak_list = sorted(weak_checks)
@@ -586,6 +639,9 @@ def collect_completeness(config: dict[str, Any], *, include_internal: bool = Fal
         table["id"]: analyze_page_object(read_page_text(paths["pagesDir"], table["id"]))
         for table in model.get("tables", [])
     }
+    if model.get("graph"):
+        graph_stem = graph_page_id(model["graph"])
+        pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem))
     app = config.get("app") or {}
     unit_refs = app.get("scanUnitRequirementRefs", lambda: {})() if callable(app.get("scanUnitRequirementRefs")) else {}
     app_routes = app.get("extractRoutes", lambda: [])() if callable(app.get("extractRoutes")) else []
