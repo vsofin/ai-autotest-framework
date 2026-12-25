@@ -25,7 +25,7 @@ from .keys import is_redundant_id, resolve_keys
 from .requirements import REQUIREMENT_CODE, epic_of
 
 STEPS_MAX = 25
-TABLE_ID_RE = re.compile(r"^[a-z0-9]+(\.[a-z0-9_-]+)*$")
+TABLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$")
 DATA_CALL_RE = re.compile(r"^Data\.([a-z][a-z0-9_]*)\(\s*[^()]*\)$")
 EXPLICIT_ID_RE = re.compile(r"\s+#([a-z][a-z0-9_-]*)$")
 TRAILING_REQS_RE = re.compile(r"\s+\[([^\]]+)\]$")
@@ -125,6 +125,8 @@ def parse_text_model_file(
 
     table_id = ""
     table_title = ""
+    node_id = ""
+    table_kind = ""
     roles: list[str] = []
     table_tags: list[str] = []
     states: list[dict[str, str]] = []
@@ -177,6 +179,7 @@ def parse_text_model_file(
                 "tags": list(dict.fromkeys([*table_tags, *tags])),
                 "line": line_num,
                 "steps": [],
+                "links": [],
             }
             raw_cases.append(current_case)
             current_step = None
@@ -191,6 +194,10 @@ def parse_text_model_file(
                     table_title = val
                 elif key == "sheet":
                     sheet_name = val
+                elif key == "node":
+                    node_id = val
+                elif key in ("kind", "table-kind", "table_kind"):
+                    table_kind = val.strip().lower()
                 elif key in ("role", "roles"):
                     roles = [item.strip().lower() for item in val.split(",") if item.strip()]
                 elif key == "tags":
@@ -201,6 +208,24 @@ def parse_text_model_file(
                     problems.append(f'{where}: unknown table field "{key}"')
                 continue
             problems.append(f'{where}: unexpected line outside a case "{trimmed}"')
+            continue
+
+        if trimmed.startswith("->"):
+            if current_case is None:
+                problems.append(f'{where}: scenario link without a case')
+                continue
+            match = re.match(r"^->\s*link:\s*(.+)$", trimmed)
+            if not match:
+                problems.append(f'{where}: expected "-> link: <node> [| <case-id>, ...]"')
+                continue
+            raw_link = match.group(1).strip()
+            node_part, _, cases_part = raw_link.partition("|")
+            target_node = node_part.strip()
+            target_cases = [item.strip() for item in cases_part.split(",") if item.strip()] if cases_part else []
+            if not target_node:
+                problems.append(f"{where}: link requires a target node")
+                continue
+            current_case["links"].append({"node": target_node, "cases": target_cases, "line": line_num})
             continue
 
         if trimmed.startswith("- "):
@@ -316,6 +341,8 @@ def parse_text_model_file(
     table = {
         "id": table_id,
         "title": table_title or f"Table: {table_id}",
+        "node": node_id or None,
+        "kind": table_kind or None,
         "sheet": sheet,
         "epic": table_epics[0] if len(table_epics) == 1 else None,
         "feature": table_features[0] if len(table_features) == 1 else None,
@@ -352,6 +379,8 @@ def parse_text_model_file(
                 "id": f"{table_id}.tc{raw_case['num']}",
                 "num": raw_case["num"],
                 "table": table_id,
+                "node": node_id or None,
+                "links": raw_case.get("links", []),
                 "title": raw_case["title"],
                 "sheet": sheet,
                 "epic": epics[0] if epics else None,
@@ -409,13 +438,34 @@ def load_text_model_dir(
         tables.append(table)
         cases.extend(parsed["cases"])
 
+    graph_files = sorted((p for p in path.iterdir() if p.is_file() and p.name.endswith(".graph.md")), key=lambda p: p.name)
+    graph = None
+    executions: list[dict[str, Any]] = []
+    if graph_files:
+        if len(graph_files) > 1:
+            problems.append(f"only one graph file is supported in {directory}; found {len(graph_files)}")
+        from .graph import attach_graph_model, parse_graph_file
+
+        parsed_graph = parse_graph_file(graph_files[0].read_text(encoding="utf-8"), graph_files[0].name)
+        problems.extend(parsed_graph["problems"])
+        graph = parsed_graph["graph"]
+        if graph is not None:
+            graph_problems, attached = attach_graph_model(graph, tables, cases, file_label=graph_files[0].name)
+            problems.extend(graph_problems)
+            graph = attached["graph"]
+            executions = attached["executions"]
+
     if requirements is not None:
         covered = {code for item in cases for code in item["reqs"]}
         for code, req in requirements.items():
             if req.get("kind") == "UI" and epic_of(code) not in deferred and code not in covered:
                 problems.append(f"requirement {code} (UI) is not covered by any case in *.model.md")
 
-    return {"model": {"format": "text", "tables": tables, "tc": cases}, "problems": problems}
+    model = {"format": "graph" if graph is not None else "text", "tables": tables, "tc": cases}
+    if graph is not None:
+        model["graph"] = graph
+        model["executions"] = executions
+    return {"model": model, "problems": problems}
 
 
 class TextModelSource:
@@ -449,6 +499,10 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
     lines: list[str] = [f"# table: {table['id']}"]
     if table.get("title") and table["title"] != f"Table: {table['id']}":
         lines.append(f"title: {table['title']}")
+    if table.get("node"):
+        lines.append(f"node: {table['node']}")
+    if table.get("kind"):
+        lines.append(f"kind: {table['kind']}")
     if table.get("sheet") and table.get("roles") and table["sheet"] != table["roles"][0]:
         lines.append(f"sheet: {table['sheet']}")
     if table.get("roles"):
@@ -486,4 +540,8 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
                 exp_req_part = f" [{', '.join(exp['reqs'])}]" if exp.get("reqs") else ""
                 exp_data_part = f" | {_format_data_token(exp['data'])}" if exp.get("data") is not None else ""
                 lines.append(f"  => {exp['text']}{exp_id_part}{exp_req_part}{exp_data_part}")
+        for link in item.get("links") or []:
+            node_part = link.get("node", "")
+            cases_part = ", ".join(link.get("cases") or [])
+            lines.append(f"  -> link: {node_part}" + (f" | {cases_part}" if cases_part else ""))
     return "\n".join(lines) + "\n"

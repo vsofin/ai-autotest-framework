@@ -28,6 +28,20 @@ export interface CaseData {
     steps: CaseStepData[];
 }
 
+export interface CaseSegmentData {
+    name: string;
+    steps: CaseStepData[];
+    /// Page functions of the segment's own table plus the graph transitions.
+    /// When present they replace the chain-level maps, so two tables of a chain
+    /// can declare the same key without overriding each other.
+    actions?: Map<string, StepBody>;
+    checks?: Map<string, StepBody>;
+}
+
+export interface CaseChainData {
+    segments: CaseSegmentData[];
+}
+
 export type StepBody = (context: { page: any; [key: string]: unknown }, data?: any) => Promise<void> | void;
 
 export interface RunCaseContext {
@@ -71,5 +85,30 @@ export async function runCase(data: CaseData, context: RunCaseContext): Promise<
                 await check(pageContext, expectation.data ?? null);
             });
         }
+    }
+}
+
+
+/// Run a graph e2e chain: route + branch segments in order.
+/// Each segment is wrapped in its own step so a failed branch does not hide the
+/// next linked scenario from the report.
+export async function runChain(data: CaseChainData, context: RunCaseContext): Promise<void> {
+    const { step } = context;
+    const runInStep = async (name: string, body: () => Promise<void> | void): Promise<void> => {
+        if (step) {
+            await step(name, body);
+            return;
+        }
+        await body();
+    };
+    for (const segment of data.segments ?? []) {
+        await runInStep(segment.name || "segment", async () => {
+            const segmentContext: RunCaseContext = {
+                ...context,
+                actions: segment.actions ?? context.actions,
+                checks: segment.checks ?? context.checks,
+            };
+            await runCase({ steps: segment.steps }, segmentContext);
+        });
     }
 }

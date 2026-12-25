@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-autotest-framework"
-version = "0.2.1"
+version = "0.3.0"
 description = "Text-first, AI-friendly E2E framework for TypeScript and Python projects"
 readme = "README.md"
 license = "MIT"
@@ -33,6 +33,7 @@ runtime = [
     "pytest-playwright>=0.4",
     "playwright>=1.40",
     "allure-pytest>=2.13",
+    "pytest-subtests>=0.15",
 ]
 dev = ["pytest>=7.4"]
 

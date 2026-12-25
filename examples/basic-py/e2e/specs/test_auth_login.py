@@ -51,4 +51,3 @@ def test_tc1_successful_sign_in(page, guest):
     for url in ["/login", "/dashboard"]:
         open(page, url)
     run_case(data, page=page, actions=actions, checks=checks, guest=guest)
-

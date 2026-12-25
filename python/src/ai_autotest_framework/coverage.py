@@ -9,6 +9,7 @@ from typing import Any
 
 from .baseline import check_ratchet, read_baseline, update_baseline
 from .cli_options import parse_cli_options
+from .graph import graph_page_id, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
 from .page_ast import analyze_page_object
@@ -31,10 +32,16 @@ def implemented_keys(text: str) -> dict[str, set[str]]:
     return {"action": actions, "check": checks}
 
 
-def read_pages(pages_dir: str, tables: list[dict[str, Any]]) -> dict[str, dict[str, set[str]]]:
+def read_pages(
+    pages_dir: str,
+    tables: list[dict[str, Any]],
+    graph_id: str | None = None,
+) -> dict[str, dict[str, set[str]]]:
     pages: dict[str, dict[str, set[str]]] = {}
     for table in tables:
         pages[table["id"]] = implemented_keys(read_page_text(pages_dir, table["id"]))
+    if graph_id:
+        pages[graph_id] = implemented_keys(read_page_text(pages_dir, graph_id))
     return pages
 
 
@@ -66,12 +73,30 @@ def analyze(
     def is_deferred(code: str) -> bool:
         return bool(deferred and epic_of(code) in deferred)
 
+    # Route steps of a state graph run through the graph Page Object, so a case
+    # is automated only when its table functions and its route functions exist.
+    route_keys = route_keys_by_case(model)
+    graph = model.get("graph")
+    graph_page = pages.get(graph_page_id(graph)) if graph else None
+
+    def is_case_automated(item: dict[str, Any]) -> bool:
+        if not is_automated(item, pages.get(item.get("table", ""))):
+            return False
+        route = route_keys.get(item.get("id", ""))
+        if not route:
+            return True
+        if not graph_page:
+            return False
+        return all(key in graph_page["action"] for key in route["actions"]) and all(
+            key in graph_page["check"] for key in route["checks"]
+        )
+
     epics: dict[str, dict[str, Any]] = {}
     rows: list[dict[str, Any]] = []
     for code, requirement in requirements.items():
         epic = epic_of(code)
         cases = by_req.get(code, [])
-        automated = any(is_automated(item, pages.get(item.get("table", ""))) for item in cases)
+        automated = any(is_case_automated(item) for item in cases)
         run = (statuses or {}).get(code)
         green = run.get("status") if run else "none"
         rows.append(
@@ -204,7 +229,11 @@ def collect(config: dict[str, Any], *, with_allure: bool = True) -> dict[str, An
     model = read_model_json(paths["modelJson"])
     if not model:
         return None
-    pages = read_pages(paths["pagesDir"], model.get("tables", []))
+    pages = read_pages(
+        paths["pagesDir"],
+        model.get("tables", []),
+        graph_page_id(model["graph"]) if model.get("graph") else None,
+    )
     deferred = read_deferred(paths["deferred"])
     allure = read_allure_results(paths["allureDir"]) if with_allure else None
     report = analyze(

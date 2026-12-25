@@ -162,12 +162,16 @@ def load_model(
         source = model_dir
     model = {
         "source": source or "",
-        "format": "text",
+        "format": base_model.get("format", "text"),
         "sheets": _ordered_sheets(tables, sheet_order),
         "epics": _build_epics_index(tables, cases, requirements),
         "tables": tables,
         "tc": cases,
     }
+    if "graph" in base_model:
+        model["graph"] = base_model["graph"]
+    if "executions" in base_model:
+        model["executions"] = base_model["executions"]
     coverage = _compute_coverage(cases, requirements, deferred)
     return {
         "model": model,

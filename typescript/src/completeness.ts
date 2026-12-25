@@ -43,6 +43,7 @@ import {
 } from "./testid-gate.js";
 import { epicOf, readDeferred, readEpicCatalog, readRequirements } from "./requirements.js";
 import { readModelJson } from "./coverage.js";
+import { graphPageId, routeKeysByCase } from "./graph.js";
 import { readPageText } from "./model-view.js";
 import { parseCliOptions } from "./cli-options.js";
 import type { CodeReqRef, ProjectConfig, UtrObligationConfig } from "./types.js";
@@ -160,6 +161,11 @@ export function analyzeCompleteness({
         }
     }
 
+    // Route steps of a state graph run through the graph Page Object.
+    const routeKeys = routeKeysByCase(model);
+    const graphId = model?.graph ? graphPageId(model.graph) : null;
+    const graphPage = graphId ? pages.get(graphId) : undefined;
+
     const isCaseRealAutomated = (tc: any): { ok: boolean; weak: string[] } => {
         const page = pages.get(tc.table);
         if (!page) return { ok: false, weak: [] };
@@ -176,6 +182,25 @@ export function analyzeCompleteness({
                 } else if (info.status === "weak") {
                     ok = false;
                     weak.push(`${tc.table}:${cKey}`);
+                }
+            }
+        }
+        const route = routeKeys.get(tc.id);
+        if (route) {
+            if (!graphPage) {
+                ok = false;
+            } else {
+                for (const key of route.actions) {
+                    if (graphPage.actions.get(key)?.status !== "implemented") ok = false;
+                }
+                for (const key of route.checks) {
+                    const info = graphPage.checks.get(key);
+                    if (!info || info.status === "stub") {
+                        ok = false;
+                    } else if (info.status === "weak") {
+                        ok = false;
+                        weak.push(`${graphId}:${key}`);
+                    }
                 }
             }
         }
@@ -196,6 +221,17 @@ export function analyzeCompleteness({
                 ...(step.expects ?? []).filter((e: any) => stub(keyOf(e), true)).map((e: any) => `check:${keyOf(e)}`),
             ]),
         ];
+        const route = routeKeys.get(tc.id);
+        if (route) {
+            for (const key of route.actions) {
+                const info = graphPage?.actions.get(key);
+                if (!info || info.status === "stub") keys.push(`action:${key}`);
+            }
+            for (const key of route.checks) {
+                const info = graphPage?.checks.get(key);
+                if (!info || info.status === "stub") keys.push(`check:${key}`);
+            }
+        }
         return [...new Set(keys)].sort();
     };
 
@@ -253,44 +289,57 @@ export function analyzeCompleteness({
             if (!roleKnown) hardDefects.push(`${code}: ${roleIssue}`);
         }
 
-        // Screen: compare the requirement route with case table state URLs.
-        const reqScreens = String(req.screen ?? "")
-            .split(/[,\s]+/)
-            .map(normalizeRoute)
-            .filter((s) => s.startsWith("/"));
+        // Screen: compare the requirement route with case/execution state URLs.
+        const rawScreen = String(req.screen ?? "");
+        const screenGroups: string[][] = [];
+        for (const chainPart of rawScreen.split(/\s*->\s*/)) {
+            const tokens = chainPart
+                .split(/[,\s]+/)
+                .map(normalizeRoute)
+                .filter((s) => s.startsWith("/"));
+            if (tokens.length) screenGroups.push(tokens);
+        }
+        const reqScreens = screenGroups.flat();
         let screenCovered = true;
         let screenKnown = false;
-        const screenDynamic = reqScreens.some((s) => s.includes(":param"));
+        const screenDynamic = reqScreens.some((s) => s.includes(":param") || s.includes("{"));
         if (req.kind === "UI" && !isDeferred && cases.length > 0 && reqScreens.length > 0) {
             const caseUrls = new Set<string>();
+            const executionsByCase = new Map<string, typeof model.executions>();
+            for (const execution of model.executions ?? []) {
+                const source = execution.sourceCase ?? execution.caseIds?.[0];
+                if (!source) continue;
+                const list = executionsByCase.get(source) ?? [];
+                list.push(execution);
+                executionsByCase.set(source, list);
+            }
             for (const tc of cases) {
                 const table = tablesById.get(tc.table);
-                for (const st of table?.states ?? []) {
+                const executionStates = (executionsByCase.get(tc.id) ?? []).flatMap((e: any) => e.states ?? []);
+                for (const st of executionStates.length ? executionStates : table?.states ?? []) {
                     if (st.url) caseUrls.add(normalizeRoute(st.url));
                 }
             }
-            if (screenDynamic) {
-                // A dynamic target (`/users/:id`) is created by a model step;
-                // by contract it is absent from the state paths. Check the
-                // static parent instead.
-                const parents = reqScreens
-                    .map((s) => s.replace(/\/:param.*$/, ""))
-                    .filter((p) => p && p !== "/");
-                screenCovered =
-                    parents.length === 0 ||
-                    parents.some((p) => [...caseUrls].some((u) => u === p || u.startsWith(`${p}/`)));
-                if (!screenCovered) {
-                    const issue = `dynamic screen ${reqScreens.join(", ")} is unreachable from the state paths ([${[...caseUrls].join(", ")}])`;
-                    screenKnown = Boolean(knownIssues.screenMismatches?.[code]);
-                    issues.push(screenKnown ? `[known] ${issue}` : issue);
+            const matches = (screen: string): boolean => {
+                if (screen.includes(":param") || screen.includes("{")) {
+                    const parent = screen.replace(/(:\w+|\{[^}]+\}).*$/, "");
+                    if (!parent || parent === "/") return true;
+                    return [...caseUrls].some((u) => u === parent || u.startsWith(`${parent}/`));
                 }
-            } else {
-                screenCovered = reqScreens.some((s) => caseUrls.has(s));
-                if (!screenCovered) {
-                    const issue = `screen ${reqScreens.join(", ")} does not occur in the case state paths ([${[...caseUrls].join(", ")}])`;
-                    screenKnown = Boolean(knownIssues.screenMismatches?.[code]);
-                    issues.push(screenKnown ? `[known] ${issue}` : issue);
-                }
+                return caseUrls.has(screen);
+            };
+            const missing: string[] = [];
+            for (const group of screenGroups) {
+                if (!group.some((screen) => matches(screen))) missing.push(...group);
+            }
+            screenCovered = missing.length === 0;
+            if (!screenCovered) {
+                const dynamicMissing = missing.some((s) => s.includes(":param") || s.includes("{"));
+                const issue = dynamicMissing
+                    ? `dynamic screen ${missing.join(", ")} is unreachable from the case state paths ([${[...caseUrls].join(", ")}])`
+                    : `screen ${missing.join(", ")} does not occur in the case state paths ([${[...caseUrls].join(", ")}])`;
+                screenKnown = Boolean(knownIssues.screenMismatches?.[code]);
+                issues.push(screenKnown ? `[known] ${issue}` : issue);
             }
         }
 
@@ -671,6 +720,9 @@ export function collectCompleteness(config: ProjectConfig, { includeInternal = f
     const pagesDir = config.paths.pagesDir;
     for (const table of model.tables ?? []) {
         pages.set(table.id, analyzePageObject(readPageText(pagesDir, table.id)));
+    }
+    if (model.graph) {
+        pages.set(graphPageId(model.graph), analyzePageObject(readPageText(pagesDir, graphPageId(model.graph))));
     }
 
     const unitRefs = config.app.scanUnitRequirementRefs?.() ?? new Map<string, UnitReqRef[]>();

@@ -214,7 +214,7 @@ def render_spec(table: dict[str, Any], cases: list[dict[str, Any]], config: dict
         lines.append(f"    run_case(data, page={page_fixture}, actions=actions, checks=checks{extra})")
         lines.append("")
 
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def expected_table_keys(cases: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
@@ -271,6 +271,255 @@ def render_page_stub(table: dict[str, Any], cases: list[dict[str, Any]], config:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def _graph_page_stem(graph: dict[str, Any]) -> str:
+    return page_file_stem(f"{graph.get('id', 'graph')}_graph")
+
+
+def expected_graph_keys(graph: dict[str, Any]) -> dict[str, dict[str, str]]:
+    actions: dict[str, str] = {}
+    checks: dict[str, str] = {}
+    for edge in graph.get("edges", []):
+        for step in edge.get("steps", []):
+            action_key = key_of(step)
+            if action_key and action_key not in actions:
+                actions[action_key] = str(step.get("text", ""))
+            for exp in step.get("expects", []):
+                check_key = key_of(exp)
+                if check_key and check_key not in checks:
+                    checks[check_key] = str(exp.get("text", ""))
+    return {"actions": actions, "checks": checks}
+
+
+def render_graph_page_stub(graph: dict[str, Any], config: dict[str, Any]) -> str:
+    runtime = config.get("runtime") or {}
+    page_import = runtime.get("pageImport", "ai_autotest_framework.runtime")
+    expected = expected_graph_keys(graph)
+    lines: list[str] = [
+        f"# Page Object for state graph {graph.get('id', 'graph')}.\n# ruff: noqa",
+        f"from {page_import} import define_page",
+        "",
+        "actions, checks, action, check = define_page()",
+        "",
+    ]
+    index = 0
+    for key in expected["actions"]:
+        index += 1
+        lines.append(_render_stub("action", key, index).rstrip("\n"))
+        lines.append("")
+    for key in expected["checks"]:
+        index += 1
+        lines.append(_render_stub("check", key, index).rstrip("\n"))
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _execution_uses_data(execution: dict[str, Any], case_by_id: dict[str, dict[str, Any]]) -> bool:
+    # Route steps and the branch steps of the segment are both rendered into the
+    # spec, so both decide whether the `Data` import is needed.
+    for segment in execution.get("segments", []):
+        for step in _segment_steps(segment, case_by_id):
+            if is_data_call(step.get("data")) or any(is_data_call(exp.get("data")) for exp in step.get("expects", [])):
+                return True
+    return False
+
+
+def _render_steps_block(steps: list[dict[str, Any]], indent: str) -> list[str]:
+    lines: list[str] = []
+    for step in steps:
+        explicit_id = step.get("id") if step.get("id") and step.get("id") != slug(step.get("text", "")) else None
+        lines.append(f"{indent}{{")
+        lines.append(f"{indent}    'text': {_escape(step.get('text', ''))},")
+        if explicit_id:
+            lines.append(f"{indent}    'id': {_escape(str(explicit_id))},")
+        lines.append(f"{indent}    'data': {_render_data_expr(step.get('data'))},")
+        lines.append(f"{indent}    'expects': [")
+        for exp in step.get("expects", []):
+            exp_id = exp.get("id") if exp.get("id") and exp.get("id") != slug(exp.get("text", "")) else None
+            lines.append(f"{indent}        {{")
+            lines.append(f"{indent}            'text': {_escape(exp.get('text', ''))},")
+            if exp_id:
+                lines.append(f"{indent}            'id': {_escape(str(exp_id))},")
+            if exp.get("data") is not None:
+                lines.append(f"{indent}            'data': {_render_data_expr(exp.get('data'))},")
+            lines.append(f"{indent}        }},")
+        lines.append(f"{indent}    ],")
+        lines.append(f"{indent}}},")
+    return lines
+
+
+def _segment_steps(segment: dict[str, Any], case_by_id: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    case = case_by_id.get(segment.get("case_id"), {})
+    return [*segment.get("routeSteps", []), *case.get("steps", [])]
+
+
+def render_graph_spec(
+    table: dict[str, Any],
+    executions: list[dict[str, Any]],
+    graph: dict[str, Any],
+    cases: list[dict[str, Any]],
+    config: dict[str, Any],
+) -> str:
+    """Generate the Python spec for one table in state-graph mode."""
+    runtime = config.get("runtime") or {}
+    case_by_id = {case["id"]: case for case in cases}
+    uses_data = any(_execution_uses_data(execution, case_by_id) for execution in executions)
+    page_fixture_default = str(runtime.get("pageFixture") or "page")
+    open_import = runtime.get("openImport")
+    if isinstance(open_import, dict) and open_import.get("from") and open_import.get("fn"):
+        open_fn = str(open_import["fn"])
+        line_open = f"from {open_import['from']} import {open_fn}"
+    else:
+        open_fn = None
+        line_open = None
+    graph_module = _module_import(config, graph.get("id", "graph") + "_graph")
+    # A linked e2e can run branches from several tables; import every table's
+    # Page Object used by this spec and merge its actions/checks.
+    table_ids: list[str] = []
+    for execution in executions:
+        for segment in execution.get("segments", []):
+            case = case_by_id.get(segment.get("case_id"), {})
+            table_id = case.get("table")
+            if table_id and table_id not in table_ids:
+                table_ids.append(table_id)
+    if table["id"] not in table_ids:
+        table_ids.insert(0, table["id"])
+    lines: list[str] = [SPEC_HEADER.rstrip("\n")]
+    lines.append(f"# State graph: {graph.get('id', 'graph')} | start: {graph.get('start', '')}")
+    marker_names: list[str] = []
+    configured_marker = runtime.get("pytestMarker")
+    if isinstance(configured_marker, (list, tuple)):
+        marker_names.extend(str(item) for item in configured_marker)
+    elif configured_marker:
+        marker_names.append(str(configured_marker))
+    table_markers = (runtime.get("tableMarkers") or {}).get(table["id"]) or []
+    marker_names.extend(str(item) for item in table_markers)
+    marker_names = list(dict.fromkeys(marker_names))
+    imports = [
+        "",
+        "import allure",
+        *(["import pytest"] if marker_names else []),
+        "",
+    ]
+    for idx, table_id in enumerate(table_ids):
+        imports.append(
+            f"from {_module_import(config, table_id)} import actions as table_actions_{idx}, checks as table_checks_{idx}"
+        )
+    imports.append(f"from {graph_module} import actions as graph_actions")
+    imports.append(f"from {runtime.get('stepImport', 'ai_autotest_framework.runtime')} import run_case, run_chain")
+    lines.extend(imports)
+    if line_open:
+        lines.append(line_open)
+    if uses_data:
+        lines.append(f"from {runtime.get('dataImport', 'ai_autotest_framework.runtime')} import Data")
+    merge_actions = ", ".join(["**graph_actions", *[f"**table_actions_{i}" for i in range(len(table_ids))]])
+    merge_checks = ", ".join([f"**table_checks_{i}" for i in range(len(table_ids))])
+    lines.extend(["", f"actions = {{{merge_actions}}}", f"checks = {{{merge_checks}}}", ""])
+    if len(marker_names) == 1:
+        lines.extend(["pytestmark = pytest.mark." + marker_names[0], ""])
+    elif marker_names:
+        joined = ", ".join(f"pytest.mark.{name}" for name in marker_names)
+        lines.extend(["pytestmark = [" + joined + "]", ""])
+    lines.append("")
+
+    start_url = graph.get("startUrl") or ""
+    for execution in executions:
+        roles = execution.get("roles") or table.get("roles") or []
+        role_cfg = _resolve_role_config(roles, config)
+        primary = str(role_cfg.get("fixture", "guest"))
+        page_fixture = str(role_cfg.get("pageFixture") or page_fixture_default)
+        role_fixtures = [str(item) for item in (role_cfg.get("fixtures") or [])]
+        table_fixtures = [str(item) for item in ((runtime.get("tableFixtures") or {}).get(table["id"]) or [])]
+        fixtures: list[str] = []
+        for fixture in [*(runtime.get("baseFixtures") or []), *role_fixtures, *table_fixtures, primary]:
+            if fixture and fixture not in fixtures:
+                fixtures.append(str(fixture))
+        if page_fixture and page_fixture not in fixtures:
+            fixtures.insert(0, page_fixture)
+        segments = execution.get("segments", [])
+        if len(segments) > 1 and "subtests" not in fixtures:
+            fixtures.append("subtests")
+        lines.append(f"def {execution['name']}({', '.join(fixtures)}):")
+        for epic in execution.get("epics") or []:
+            lines.append(f"    allure.dynamic.label('epic', {_escape(epic)})")
+        for feature in execution.get("features") or []:
+            lines.append(f"    allure.dynamic.label('feature', {_escape(feature)})")
+        for req in execution.get("reqs") or []:
+            lines.append(f"    allure.dynamic.label('story', {_escape(req)})")
+        lines.append(f"    allure.dynamic.label('tc', {_escape(execution['id'])})")
+        for tag in [f"@{table['id']}", *[f"@{req}" for req in execution.get("reqs", [])], *[f"@{tag}" for tag in execution.get("tags", [])]]:
+            lines.append(f"    allure.dynamic.tag({_escape(tag)})")
+        lines.append("    data = {")
+        lines.append("        'segments': [")
+        for segment in segments:
+            steps = _segment_steps(segment, case_by_id)
+            # Every segment resolves its steps against its own table Page Object
+            # (plus the graph transitions), so two tables of a chain may declare
+            # the same key without overriding each other.
+            segment_table = case_by_id.get(segment.get("case_id"), {}).get("table")
+            table_index = table_ids.index(segment_table) if segment_table in table_ids else -1
+            action_parts = ["**graph_actions"]
+            check_parts: list[str] = []
+            if table_index >= 0:
+                action_parts.append(f"**table_actions_{table_index}")
+                check_parts.append(f"**table_checks_{table_index}")
+            lines.append("            {")
+            lines.append(f"                'name': {_escape(segment.get('case_id', ''))},")
+            lines.append("                'steps': [")
+            lines.extend(_render_steps_block(steps, "                    "))
+            lines.append("                ],")
+            lines.append(f"                'actions': {{{', '.join(action_parts)}}},")
+            lines.append(f"                'checks': {{{', '.join(check_parts)}}},")
+            lines.append("            },")
+        lines.append("        ],")
+        lines.append("    }")
+        if start_url:
+            if open_fn:
+                lines.append(f"    {open_fn}({page_fixture}, {_escape(start_url)})")
+            else:
+                lines.append(f"    {page_fixture}.goto({_escape(start_url)})")
+        keyword_args: list[tuple[str, str]] = [("page", page_fixture), ("actions", "actions"), ("checks", "checks")]
+        for fixture in fixtures:
+            if fixture in (page_fixture, "data", "step", "subtests"):
+                continue
+            if fixture in ("page", "actions", "checks"):
+                keyword_args.append((f"base_{fixture}", fixture))
+            else:
+                keyword_args.append((fixture, fixture))
+        if "subtests" in fixtures:
+            keyword_args.append(("subtests", "subtests"))
+        extra_context = [f"{name}={value}" for name, value in keyword_args[3:]]
+        extra = f", {', '.join(extra_context)}" if extra_context else ""
+        if len(segments) > 1:
+            lines.append(f"    run_chain(data, page={page_fixture}, actions=actions, checks=checks{extra})")
+        else:
+            # For a single segment run the same structure via run_case.
+            lines.append(
+                f"    run_case({{'steps': data['segments'][0]['steps']}}, page={page_fixture}, "
+                f"actions=data['segments'][0]['actions'], checks=data['segments'][0]['checks']{extra})"
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _append_missing_stubs(page_path: Path, page_text: str, expected: dict[str, dict[str, str]], prefix_label: str) -> bool:
+    declared = declared_page_keys(page_text)
+    additions: list[str] = []
+    index = 0
+    for key in expected["actions"]:
+        if key not in declared["action"]:
+            index += 1
+            additions.append(_render_stub("action", key, index))
+    for key in expected["checks"]:
+        if key not in declared["check"]:
+            index += 1
+            additions.append(_render_stub("check", key, index))
+    if not additions:
+        return False
+    current = page_path.read_text(encoding="utf-8").rstrip()
+    page_path.write_text(current + "\n\n" + "\n".join(additions).rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+    return True
+
+
 def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list[str]:
     written: list[str] = []
     specs_dir = Path(config["paths"]["specsDir"])
@@ -278,11 +527,17 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
     specs_dir.mkdir(parents=True, exist_ok=True)
     pages_dir.mkdir(parents=True, exist_ok=True)
 
+    graph = model.get("graph")
+    executions = model.get("executions") or []
     for table in model.get("tables", []):
         cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
         stem = page_file_stem(table["id"])
         spec_path = specs_dir / f"test_{stem}.py"
-        spec_text = render_spec(table, cases, config)
+        if graph is not None and table.get("node"):
+            table_executions = [item for item in executions if item.get("table") == table["id"]]
+            spec_text = render_graph_spec(table, table_executions, graph, model.get("tc", []), config)
+        else:
+            spec_text = render_spec(table, cases, config)
         if not spec_path.exists() or not same_text(spec_path.read_text(encoding="utf-8"), spec_text):
             spec_path.write_text(spec_text, encoding="utf-8", newline="\n")
             written.append(str(spec_path))
@@ -293,22 +548,19 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
             written.append(str(page_path))
         else:
             full_text = read_page_module_text(str(pages_dir), table["id"])
-            declared = declared_page_keys(full_text)
-            expected = expected_table_keys(cases)
-            additions: list[str] = []
-            index = 0
-            for key in expected["actions"]:
-                if key not in declared["action"]:
-                    index += 1
-                    additions.append(_render_stub("action", key, index))
-            for key in expected["checks"]:
-                if key not in declared["check"]:
-                    index += 1
-                    additions.append(_render_stub("check", key, index))
-            if additions:
-                current = page_path.read_text(encoding="utf-8").rstrip()
-                page_path.write_text(current + "\n\n" + "\n".join(additions) + "\n", encoding="utf-8", newline="\n")
+            if _append_missing_stubs(page_path, full_text, expected_table_keys(cases), "table"):
                 written.append(str(page_path))
+
+    if graph is not None:
+        graph_stem = _graph_page_stem(graph)
+        graph_page_path = pages_dir / f"{graph_stem}.py"
+        expected_graph = expected_graph_keys(graph)
+        if not graph_page_path.exists():
+            graph_page_path.write_text(render_graph_page_stub(graph, config), encoding="utf-8", newline="\n")
+            written.append(str(graph_page_path))
+        else:
+            if _append_missing_stubs(graph_page_path, graph_page_path.read_text(encoding="utf-8"), expected_graph, "graph"):
+                written.append(str(graph_page_path))
     return written
 
 
@@ -318,13 +570,19 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
     pages_dir = Path(config["paths"]["pagesDir"])
     expected_specs: set[str] = set()
 
+    graph = model.get("graph")
+    executions = model.get("executions") or []
     for table in model.get("tables", []):
         cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
         stem = page_file_stem(table["id"])
         spec_name = f"test_{stem}.py"
         expected_specs.add(spec_name)
         spec_path = specs_dir / spec_name
-        expected_spec = render_spec(table, cases, config)
+        if graph is not None and table.get("node"):
+            table_executions = [item for item in executions if item.get("table") == table["id"]]
+            expected_spec = render_graph_spec(table, table_executions, graph, model.get("tc", []), config)
+        else:
+            expected_spec = render_spec(table, cases, config)
         if not spec_path.exists():
             drift.append(f"missing spec: {spec_name}")
         elif not same_text(spec_path.read_text(encoding="utf-8"), expected_spec):
@@ -348,6 +606,27 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
         for key in declared["check"]:
             if key not in expected["checks"]:
                 drift.append(f'{stem}.py: extra check("{key}")')
+
+    if graph is not None:
+        graph_stem = _graph_page_stem(graph)
+        graph_page_path = pages_dir / f"{graph_stem}.py"
+        expected_graph = expected_graph_keys(graph)
+        if not graph_page_path.exists():
+            drift.append(f"missing graph Page Object: {graph_stem}.py")
+        else:
+            declared = declared_page_keys(graph_page_path.read_text(encoding="utf-8"))
+            for key in expected_graph["actions"]:
+                if key not in declared["action"]:
+                    drift.append(f'{graph_stem}.py: missing action("{key}")')
+            for key in expected_graph["checks"]:
+                if key not in declared["check"]:
+                    drift.append(f'{graph_stem}.py: missing check("{key}")')
+            for key in declared["action"]:
+                if key not in expected_graph["actions"]:
+                    drift.append(f'{graph_stem}.py: extra action("{key}")')
+            for key in declared["check"]:
+                if key not in expected_graph["checks"]:
+                    drift.append(f'{graph_stem}.py: extra check("{key}")')
 
     if specs_dir.exists():
         for entry in sorted(path.name for path in specs_dir.iterdir()):

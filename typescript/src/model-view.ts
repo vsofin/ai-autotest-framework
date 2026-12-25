@@ -169,11 +169,13 @@ export function loadModel(
 
     const model = {
         source: source ?? "",
-        format: "text" as const,
+        format: base.format,
         sheets: orderedSheets(tables, sheetOrder),
         epics: buildEpicsIndex(tables, tc, requirements),
         tables,
         tc,
+        ...(base.graph ? { graph: base.graph } : {}),
+        ...(base.executions ? { executions: base.executions } : {}),
     };
     const coverage = computeCoverage(tc, requirements, deferred);
     return { model, problems, coverage, requirements, catalog };
