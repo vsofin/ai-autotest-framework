@@ -22,7 +22,8 @@ const frameworkUrl = import.meta.resolve("ai-autotest-framework");
 const ARTIFACTS = ["model.json", "traceability.json", "requirements.json", "allure-results", "test-results"];
 const filter = (src) => !ARTIFACTS.some((name) => src.endsWith(name));
 
-const read = (dir, rel) => readFileSync(join(dir, rel), "utf8");
+// На Windows-раннере CI файлы могут прийти с CRLF: шаблоны замены ниже рассчитаны на LF.
+const read = (dir, rel) => readFileSync(join(dir, rel), "utf8").replace(/\r\n/g, "\n");
 const write = (dir, rel, text) => writeFileSync(join(dir, rel), text, "utf8");
 
 const edit = (dir, rel, change) => {
