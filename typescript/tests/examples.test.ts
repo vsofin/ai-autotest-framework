@@ -82,12 +82,14 @@ test("roles-ts and roles-py produce the same model", async (t) => {
         return;
     }
     const tsLoaded = loadModel(await loadConfig("examples/roles-ts/atf.config.mjs", repoRoot));
+    // На Windows-раннере stdout Python может быть в cp1252: не-ASCII символы
+    // (например, «→» в модели) ломают печать, поэтому JSON выводим ASCII-экранированным.
     const script = [
         "import json, sys",
         "sys.path.insert(0, 'python/src')",
         "from ai_autotest_framework import load_config, load_model",
         "config = load_config('examples/roles-py/atf.config.py')",
-        "print(json.dumps(load_model(config)['model'], ensure_ascii=False))",
+        "print(json.dumps(load_model(config)['model'], ensure_ascii=True))",
     ].join("; ");
     const result = spawnSync("python", ["-c", script], {
         cwd: repoRoot,
