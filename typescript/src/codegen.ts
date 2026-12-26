@@ -11,12 +11,13 @@ import ts from "typescript";
 import { keyOf, slug } from "./keys.js";
 import { compareCodePoints, sameText } from "./text.js";
 import { analyzePageObject, readPageModuleText } from "./page-ast.js";
-import { graphPageId } from "./graph.js";
+import { graphForTable, graphPageId, modelGraphs } from "./graph.js";
 import { isDataCall } from "./text-model.js";
 import type {
     ModelCase,
     ModelExecution,
     ModelGraph,
+    ModelState,
     ModelStep,
     ModelTable,
     ProjectConfig,
@@ -142,9 +143,9 @@ function pagesImportSpecifier(config: ProjectConfig, tableId: string): string {
 export function renderSpec(table: ModelTable, cases: readonly ModelCase[], config: ProjectConfig): string {
     const runtime = resolveRuntime(config);
     const usesData = cases.some(caseUsesDataGenerator);
-    const staticUrls = (table.states ?? [])
-        .map((st) => st.url)
-        .filter((u) => Boolean(u) && !isDynamicUrl(u));
+    const staticUrlsOf = (states: ModelState[] | undefined) =>
+        (states ?? []).map((st) => st.url).filter((u) => Boolean(u) && !isDynamicUrl(u));
+    const usesAnyStaticUrls = cases.some((item) => staticUrlsOf(item.states ?? table.states).length > 0);
 
     const lines: string[] = [SPEC_HEADER];
     if (table.path?.length) {
@@ -158,7 +159,7 @@ export function renderSpec(table: ModelTable, cases: readonly ModelCase[], confi
         `import { actions, checks } from ${escapeString(pagesImportSpecifier(config, table.id))};`,
         `import { runCase } from ${escapeString(runtime.stepImport)};`,
     );
-    if (staticUrls.length) {
+    if (usesAnyStaticUrls) {
         lines.push(
             `import { ${runtime.openImport.fn} } from ${escapeString(runtime.openImport.from)};`,
         );
@@ -214,6 +215,7 @@ export function renderSpec(table: ModelTable, cases: readonly ModelCase[], confi
         lines.push("            ],");
         lines.push("        };");
 
+        const staticUrls = staticUrlsOf(item.states ?? table.states);
         if (staticUrls.length) {
             lines.push(`        for (const url of ${JSON.stringify(staticUrls)}) {`);
             lines.push(`            await ${runtime.openImport.fn}(${pageExpr}, url);`);
@@ -402,13 +404,13 @@ export function renderGraphSpec(
         );
     });
     lines.push(
-        `import { actions as graphActions } from ${escapeString(graphImport)};`,
+        `import { actions as graphActions, checks as graphChecks } from ${escapeString(graphImport)};`,
         `import { runCase, runChain } from ${escapeString(runtime.stepImport)};`,
         `import { ${runtime.openImport.fn} } from ${escapeString(runtime.openImport.from)};`,
     );
     if (usesData) lines.push(`import { Data } from ${escapeString(runtime.dataImport)};`);
     const actionParts = ["...graphActions", ...tableIds.map((_, idx) => `...tableActions${idx}`)];
-    const checkParts = tableIds.map((_, idx) => `...tableChecks${idx}`);
+    const checkParts = ["...graphChecks", ...tableIds.map((_, idx) => `...tableChecks${idx}`)];
     lines.push(
         "",
         `const actions = new Map([${actionParts.join(", ")}]);`,
@@ -418,8 +420,12 @@ export function renderGraphSpec(
     lines.push(`test.describe(${escapeString(table.id)}, () => {`);
     for (const execution of executions) {
         const roles = execution.roles.length ? execution.roles : table.roles;
-        const primary = resolveFixtureForRoles(roles, config);
-        const fixtures = [...new Set([...runtime.baseFixtures, primary])];
+        const executionRole = execution.role ?? roles[0] ?? "";
+        const primary = resolveFixtureForRoles(executionRole ? [executionRole] : roles, config);
+        // Role matrix: every role of the test gets its own fixture; a chain
+        // segment of another role runs on the page of that role.
+        const roleFixtures = [...new Set(roles.map((role) => resolveFixtureForRoles([role], config)))];
+        const fixtures = [...new Set([...runtime.baseFixtures, ...roleFixtures, primary])];
         const pageExpr = `${primary}.page ?? ${primary}`;
         const contextEntries = contextEntriesFor(fixtures);
         const tags = [`@${table.id}`, ...execution.reqs.map((r) => `@${r}`), ...execution.tags.map((t) => `@${t}`)];
@@ -435,16 +441,24 @@ export function renderGraphSpec(
             // Every segment resolves its steps against its own table Page Object
             // (plus the graph transitions), so two tables of a chain may declare
             // the same key without overriding each other.
-            const segmentTableId = caseById.get(segment.caseId)?.table;
+            const segmentCase = caseById.get(segment.caseId);
+            const segmentTableId = segmentCase?.table;
             const segmentTableIndex = segmentTableId ? tableIds.indexOf(segmentTableId) : -1;
             const segmentActions = ["...graphActions"];
-            const segmentChecks: string[] = [];
+            const segmentChecks = ["...graphChecks"];
             if (segmentTableIndex >= 0) {
                 segmentActions.push(`...tableActions${segmentTableIndex}`);
                 segmentChecks.push(`...tableChecks${segmentTableIndex}`);
             }
+            const segmentRoles = segmentCase?.roles ?? [];
+            const segmentRole =
+                executionRole && segmentRoles.includes(executionRole) ? executionRole : (segmentRoles[0] ?? executionRole);
+            const segmentFixture = resolveFixtureForRoles(segmentRole ? [segmentRole] : roles, config);
             lines.push("                {");
             lines.push(`                    name: ${escapeString(segment.caseId)},`);
+            if (segmentFixture !== primary) {
+                lines.push(`                    page: ${segmentFixture}.page ?? ${segmentFixture},`);
+            }
             lines.push("                    steps: [");
             lines.push(...renderStepsLines(segmentSteps(segment, caseById), "                        "));
             lines.push("                    ],");
@@ -482,11 +496,12 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
     for (const table of model.tables) {
         const cases = model.tc.filter((c) => c.table === table.id);
         const specPath = join(config.paths.specsDir, `${table.id}.spec.ts`);
-        const specText = model.graph && table.node
+        const graph = table.node ? graphForTable(model, table) : undefined;
+        const specText = graph
             ? renderGraphSpec(
                   table,
                   (model.executions ?? []).filter((item) => item.table === table.id),
-                  model.graph,
+                  graph,
                   model.tc,
                   config,
               )
@@ -498,10 +513,10 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
         const pagePath = join(config.paths.pagesDir, `${table.id}.ts`);
         appendPageStubs(pagePath, table.id, expectedTableKeys(cases), renderPageStub(table, cases, config), written);
     }
-    if (model.graph) {
-        const id = graphPageId(model.graph);
+    for (const graph of modelGraphs(model)) {
+        const id = graphPageId(graph);
         const pagePath = join(config.paths.pagesDir, `${id}.ts`);
-        appendPageStubs(pagePath, id, expectedGraphKeys(model.graph), renderGraphPageStub(model.graph, config), written);
+        appendPageStubs(pagePath, id, expectedGraphKeys(graph), renderGraphPageStub(graph, config), written);
     }
     return written;
 }
@@ -548,11 +563,12 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         const specName = `${table.id}.spec.ts`;
         expectedSpecs.add(specName);
         const specPath = join(config.paths.specsDir, specName);
-        const expectedSpec = model.graph && table.node
+        const graph = table.node ? graphForTable(model, table) : undefined;
+        const expectedSpec = graph
             ? renderGraphSpec(
                   table,
                   (model.executions ?? []).filter((item) => item.table === table.id),
-                  model.graph,
+                  graph,
                   model.tc,
                   config,
               )
@@ -584,10 +600,10 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         }
     }
 
-    if (model.graph) {
-        const id = graphPageId(model.graph);
+    for (const graph of modelGraphs(model)) {
+        const id = graphPageId(graph);
         const fullPageText = readPageModuleText(config.paths.pagesDir, id);
-        const expected = expectedGraphKeys(model.graph);
+        const expected = expectedGraphKeys(graph);
         if (!fullPageText) {
             drift.push(`missing graph Page Object: ${id}.ts`);
         } else {

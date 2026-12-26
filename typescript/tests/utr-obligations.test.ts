@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+    casesCorpusForReq,
     evaluateObligations,
     extractObligations,
     obligationSignal,
@@ -83,4 +84,28 @@ test("global signal patterns stay stable across repeated calls", () => {
     for (let i = 0; i < 3; i += 1) {
         assert.equal(obligationSignal(obligation, "access denied", config), true);
     }
+});
+
+test("scoped expectations keep every step as context but only the bound expectations", () => {
+    const item = {
+        title: "A 41 character name",
+        steps: [
+            { text: "fill the name", data: "Data.text(41)", expects: [] },
+            {
+                text: "submit",
+                data: null,
+                expects: [
+                    { text: "the name error is shown", reqs: ["REQ-A-01"] },
+                    { text: "the form is closed", reqs: ["REQ-B-02"] },
+                ],
+            },
+        ],
+    };
+    const corpus = casesCorpusForReq([item], "REQ-A-01");
+    assert.ok(corpus.includes("data.text(41)"));
+    assert.ok(corpus.includes("the name error is shown"));
+    assert.ok(!corpus.includes("the form is closed"));
+    const obligations = extractObligations("A product name has from 2 to 40 characters.");
+    const evaluated = evaluateObligations(obligations, [item], "REQ-A-01");
+    assert.ok(evaluated.every((entry) => entry.covered));
 });

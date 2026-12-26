@@ -74,7 +74,7 @@ The framework core intentionally minimizes dependencies so that verification is 
 
 ## Status
 
-Current release: `0.3.0` (`0.3.x`, pre-1.0). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.3.0`.
+Current release: `0.4.0` (`0.4.x`, pre-1.0). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.4.0`.
 
 ## Install
 
@@ -86,7 +86,7 @@ npx atf --help
 Or install directly from the repository tag:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.3.0"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.4.0"
 ```
 
 Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). The generated TypeScript specs import `@playwright/test` and `allure-js-commons`; `@playwright/test` is installed by the host project, and `allure-js-commons` is declared as an optional peer dependency (`>=3.0.0`):
@@ -172,7 +172,7 @@ npx atf verify       # fail if generated files drift from the model
 npx atf check        # the full static completeness pipeline
 ```
 
-The repository ships two examples: `examples/basic-ts` is a gates-only fixture for `parse`, `generate`, `verify`, `check`, and `utr-lint` (it has no Playwright config or test dependencies), while `examples/basic-py` is a runnable pytest example.
+The repository ships runnable examples in `examples/`: `basic-ts` and `basic-py` show the minimal `path:` model, `graph-ts` shows a state graph with edge expectations, `route:`, `-> link:` chains and the `data-testid` gate, `roles-ts` and `roles-py` show role graphs, the role matrix and `graphPageForCase` on the same model in both stacks, and `gates-ts` demonstrates every gate catching an AI shortcut. Each example has its own README; all of them are verified by `npm test` and `pytest`.
 
 ## The model format
 
@@ -186,6 +186,7 @@ One file is one table (a screen or a section). File name: `<table.id>.model.md`.
 | `tags: <tag>, ...` | Tags inherited by every case. Optional. |
 | `path: /a -> /b` | Screen chain. `Title (/url) -> Title (/url)` form is also accepted. |
 | `## tc<N>: <title> [REQ-...] @tag` | A case. Requirement codes and tags are optional. |
+| `route: ...` / `role: ...` / `tags: ...` / `path: ...` after `## tcN` | Case-level overrides: graph route target, roles (role matrix), tags, screen chain. Optional. |
 | `- <step text> [#id] [\| "data"]` | A step. The explicit id stabilizes the generated function name. |
 | `  => <text> [REQ-...] [\| "data"]` | An expectation of the step above. |
 
@@ -252,6 +253,21 @@ npx atf utr-lint --warnings-as-errors
 
 Rules: long sentences, semicolons, passive voice, hedges, contractions, phrasal verbs, nominalizations, plus table-structure checks (row width, malformed codes, empty cells). Exit code 1 on errors, or on any finding with `--warnings-as-errors`. The linter checks form only and never rewrites meaning. See [docs/utr.md](docs/utr.md) for the rule table and for configuring obligation patterns in another language.
 
+`utr.lint` in the project config selects the rule set and adds custom regex rules:
+
+```js
+utr: {
+    lint: {
+        ruleset: "ste100", // "ste100" (English, default) or "ru-utr" (Russian)
+        maxWords: 20,
+        allowedWords: ["payload"],
+        rules: [{ id: "CUSTOM-01", severity: "warning", pattern: "TODO", message: "remove TODO" }],
+    },
+}
+```
+
+The `ru-utr` rule set (`RU-01`–`RU-09`) covers sentence length, semicolons, bureaucratisms, verb + verbal noun, passive voice, complex sentences, vague formulations, marketing words, and dangling conjunctions.
+
 ## Requirement documents
 
 Requirements are Markdown tables:
@@ -287,15 +303,15 @@ For pytest + Playwright + Allure projects install the Python package:
 
 ```bash
 pip install ai-autotest-framework
-# with pytest, pytest-playwright, playwright, and allure-pytest for generated tests:
+# with pytest, pytest-playwright, playwright, allure-pytest, and pytest-subtests for generated tests:
 pip install "ai-autotest-framework[runtime]"
 # or, from a checkout:
 pip install -e ".[runtime,dev]"
 # or, from the repository tag:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.3.0"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.4.0"
 ```
 
-The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, and `allure-pytest` (plus `playwright`), which the `runtime` extra installs. Install Playwright browsers separately with `python -m playwright install chromium`.
+The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, `allure-pytest`, and `pytest-subtests` (for chained scenarios), plus `playwright`; the `runtime` extra installs all of them. Install Playwright browsers separately with `python -m playwright install chromium`.
 
 Configuration is `atf.config.py` (`atf.config.json` and `atf.config.toml` on Python 3.11+ are also supported). Run `atf` or `atf-py` (the same CLI under a non-colliding name when the npm `atf` is on `PATH`), or `python -m ai_autotest_framework`, with the same commands (`parse|generate|verify|check|...`). Relative paths resolve against the configuration file.
 See [docs/python.md](docs/python.md) and the runnable [examples/basic-py](examples/basic-py).
@@ -312,18 +328,50 @@ import { runCase } from "ai-autotest-framework/step";
 
 ### State graph and transitions
 
-A model directory may contain one `*.graph.md` file that declares state nodes
-(URL templates) and explicit transitions. Tables attach to nodes with
-`node:` and `kind: positive|negative`; every node with tables needs both kinds.
-Nodes with `menu: <label>` are reachable from every menu-enabled node in one
-click; a root node without tables is the start state. Table branches may link to
-other scenarios with `-> link: <node> | <table.tcN>, ...`; the framework expands
-links into separate e2e scenarios via shortest routes (at most two redirects),
-starts every generated test with `open()` of the root page, and runs chained
-branches with `runChain` (TypeScript) or `run_chain` with pytest `subtests`
-(Python). Graph Page Objects (`<graph>_graph.py` / `<graph>_graph.ts`) contain
-the menu-click route actions. Legacy `*.model.md` tables with `path:` continue
-to work alongside graph tables during migration.
+A model directory may contain one or more `*.graph.md` files that declare state
+nodes (URL templates) and explicit transitions. A graph header may carry
+`role: <role>[, <role2>]`; role graphs must have non-overlapping roles, and a
+common graph without `role:` cannot be combined with them. Each graph is
+validated and traversed independently: URL templates, menu edges and shortest
+routes never cross graphs, and a table with `node:`/`kind:` attaches to the graph
+whose roles include its `role:` (a multi-role table selects one explicitly with
+`graph: <graph.id>`). Chained `-> link:` targets must belong to the same graph.
+Tables attach to nodes with `node:` and `kind: positive|negative`; every node
+with tables needs both kinds unless it sets `allow-single-kind: true`. A table
+may set `route: <node>` when graph route steps must stop at a static predecessor
+and the table steps open a dynamic target such as `/takt/:id`; a case may
+override it with a `route: <node>` line after `## tcN`. The start node may
+carry tables only with `allow-start-tables: true`. `graphPageForCase(model,
+caseId)` resolves the graph Page Object of a case, and `graphDeclared` keeps an
+explicit `graph:` field separate from the resolved `table.graph`. Nodes
+with `menu: <label>` are reachable from every menu-enabled node in one click; a
+root node without tables is the start state. Table branches may link to other
+scenarios with `-> link: <node> | <table.tcN>, ...`; the framework expands links
+into separate e2e scenarios via shortest routes (at most two redirects), starts
+every generated test with `open()` of the root page, and runs chained branches
+with `runChain` (TypeScript) or `run_chain` with pytest `subtests` (Python).
+`execution.states` and `execution.path` include every node traversed by the
+route steps (start and intermediate screens). Graph Page Objects
+(`<graph>_graph.py` / `<graph>_graph.ts`) contain the menu-click route actions
+of their graph; the assembled model keeps `model.graphs` for all graphs and
+`model.graph` for a single graph. Legacy `*.model.md` tables with `path:`
+continue to work alongside graph tables during migration.
+
+- **Edge expectations.** An explicit `## edge:` step may carry `=>` expectations
+  like a table step; they resolve into graph Page Object checks and are merged
+  into every spec of the graph.
+- **Graph policy.** The `graph` section of `atf.config` controls assembly:
+  `menuStep: { text, id }` templates (`{label}`, `{node}`; default Russian text
+  and the `open-menu-{node}` key), `requireKindPairs` (default `true`),
+  `allowStartTables` (default `false`), `maxLinks` (default `2`). The options reach
+  the model source through `ModelSource.load(ctx.options)`.
+- **Role matrix.** A table with several roles produces one execution per role
+  (`execution.role`, test id suffix `[role]`), each with the fixture of its role;
+  a chain segment of another role gets its own `page` in `runChain`/`run_chain`.
+- **Case states and diff.** `caseStates(model, caseId)` returns the start, route
+  and table nodes of a case and is used by `atf check` and `atf completeness`;
+  `atf diff` reports changed graph nodes, edges and executions. The TypeScript
+  and Python ports write the same `model.json`.
 
 Requirements with `Screen: /a -> /b` require every screen on the generated
 route; comma-separated screens remain alternatives.

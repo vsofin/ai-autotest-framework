@@ -10,7 +10,8 @@ from typing import Any
 from .app_source import normalize_route
 from .baseline import check_ratchet, read_baseline
 from .codegen import verify_generated_files
-from .graph import graph_page_id, route_keys_by_case
+from .config import model_options
+from .graph import case_states, graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import load_model_source, read_page_text
 from .page_ast import analyze_page_object, extract_used_test_ids
@@ -161,6 +162,7 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
         catalog=catalog,
         deferred=deferred,
         generators=generators,
+        options=model_options(config),
     )
     problems.extend(loaded.get("problems", []))
     model = loaded["model"]
@@ -172,10 +174,14 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
     pages: dict[str, dict[str, Any]] = {}
     for table in model.get("tables", []):
         pages[table["id"]] = analyze_page_object(read_page_text(paths["pagesDir"], table["id"]))
-    graph_id = graph_page_id(model["graph"]) if model.get("graph") else None
-    if graph_id:
-        pages[graph_id] = analyze_page_object(read_page_text(paths["pagesDir"], graph_id))
+    for graph in model_graphs(model):
+        graph_stem = graph_page_id(graph)
+        pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem))
     route_keys = route_keys_by_case(model)
+    graphs = model.get("graphs") or []
+    fallback_graph_id = (model.get("graph") or {}).get("id") or (
+        graphs[0].get("id") if len(graphs) == 1 else None
+    )
 
     cases_by_req: dict[str, list[dict[str, Any]]] = {}
     for tc in model.get("tc", []):
@@ -253,21 +259,25 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
             # Route steps of a state graph run through the graph Page Object.
             route = route_keys.get(tc.get("id", ""))
             if route:
-                graph_page = pages.get(graph_id) if graph_id else None
+                page_id = route.get("pageId") or (
+                    graph_page_id({"id": route.get("graph")}) if route.get("graph") else None
+                )
+                graph_page = pages.get(page_id) if page_id else None
+                label = page_id or route.get("graph") or fallback_graph_id
                 for a_key in route["actions"]:
                     a_info = (graph_page or {}).get("actions", {}).get(a_key)
                     if not a_info or a_info.get("status") != "implemented":
                         case_ok = False
-                        seen.setdefault(f"{code}: graph Page Object action is not implemented ({graph_id}:{a_key})", None)
+                        seen.setdefault(f"{code}: graph Page Object action is not implemented ({label}:{a_key})", None)
                 for c_key in route["checks"]:
                     info = (graph_page or {}).get("checks", {}).get(c_key)
                     if not info or info.get("status") == "stub":
                         case_ok = False
-                        seen.setdefault(f"{code}: graph Page Object check is not implemented ({graph_id}:{c_key})", None)
+                        seen.setdefault(f"{code}: graph Page Object check is not implemented ({label}:{c_key})", None)
                     elif info.get("status") == "weak":
                         case_ok = False
                         weak_checks += 1
-                        seen.setdefault(f"{code}: weak check without a real expect ({graph_id}:{c_key})", None)
+                        seen.setdefault(f"{code}: weak check without a real expect ({label}:{c_key})", None)
             if case_ok:
                 auto_cases += 1
         for message in seen:
@@ -313,7 +323,7 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
             case_urls = {
                 normalize_route(state["url"])
                 for tc in cases
-                for state in ((tables_by_id.get(tc.get("table")) or {}).get("states") or [])
+                for state in case_states(model, tc.get("id", ""))
                 if state.get("url")
             }
             screen_ok = False

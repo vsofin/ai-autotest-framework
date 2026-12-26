@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { RUNTIME_DEFAULTS } from "./codegen.js";
-import type { ProjectConfig, ProjectPaths, ResolvedPaths } from "./types.js";
+import type { GraphPolicy, ModelOptions, ProjectConfig, ProjectPaths, ResolvedPaths } from "./types.js";
 
 export const CONFIG_NAMES = ["atf.config.mjs", "atf.config.js", "atf.config.ts"] as const;
 
@@ -20,6 +20,11 @@ export const CONFIG_NAMES = ["atf.config.mjs", "atf.config.js", "atf.config.ts"]
 /// runtime receives a plain object.
 export function defineConfig(config: ProjectConfig): ProjectConfig {
     return config;
+}
+
+/// Options a model source receives from the project configuration.
+export function modelOptions(config: ProjectConfig): ModelOptions | undefined {
+    return config.graph ? { graph: config.graph } : undefined;
 }
 
 /// Fill in default artifact paths relative to `e2eDir`.
@@ -204,5 +209,65 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
     }
     if (typeof config.app.extractTestIds !== "function") {
         throw new Error(`${where("app.extractTestIds")} is required`);
+    }
+    if (config.graph !== undefined) {
+        const graph = config.graph as GraphPolicy;
+        if (!graph || typeof graph !== "object" || Array.isArray(graph)) {
+            throw new Error(`${where("graph")} must be an object`);
+        }
+        if (graph.menuStep !== undefined) {
+            const menuStep = graph.menuStep;
+            if (
+                !menuStep ||
+                typeof menuStep !== "object" ||
+                typeof menuStep.text !== "string" ||
+                !menuStep.text.trim() ||
+                typeof menuStep.id !== "string" ||
+                !menuStep.id.trim()
+            ) {
+                throw new Error(`${where("graph.menuStep")} must provide non-empty { text, id }`);
+            }
+            if (!menuStep.text.includes("{label}")) {
+                throw new Error(`${where("graph.menuStep.text")} must contain the {label} placeholder`);
+            }
+            if (!menuStep.id.includes("{node}")) {
+                throw new Error(`${where("graph.menuStep.id")} must contain the {node} placeholder`);
+            }
+        }
+        for (const key of ["requireKindPairs", "allowStartTables"] as const) {
+            if (graph[key] !== undefined && typeof graph[key] !== "boolean") {
+                throw new Error(`${where(`graph.${key}`)} must be a boolean`);
+            }
+        }
+        if (graph.maxLinks !== undefined && (!Number.isInteger(graph.maxLinks) || graph.maxLinks < 0)) {
+            throw new Error(`${where("graph.maxLinks")} must be a non-negative integer`);
+        }
+    }
+    if (config.utr?.lint !== undefined) {
+        const lint = config.utr.lint;
+        if (!lint || typeof lint !== "object") {
+            throw new Error(`${where("utr.lint")} must be an object`);
+        }
+        if (lint.ruleset !== undefined && lint.ruleset !== "ste100" && lint.ruleset !== "ru-utr") {
+            throw new Error(`${where("utr.lint.ruleset")} must be "ste100" or "ru-utr"`);
+        }
+        if (lint.rules !== undefined) {
+            if (!Array.isArray(lint.rules)) {
+                throw new Error(`${where("utr.lint.rules")} must be an array`);
+            }
+            for (const [index, rule] of lint.rules.entries()) {
+                if (!rule || typeof rule.id !== "string" || !rule.id.trim() || typeof rule.pattern !== "string" || !rule.pattern) {
+                    throw new Error(`${where(`utr.lint.rules[${index}]`)} must provide non-empty { id, pattern }`);
+                }
+                if (rule.severity !== "error" && rule.severity !== "warning") {
+                    throw new Error(`${where(`utr.lint.rules[${index}].severity`)} must be "error" or "warning"`);
+                }
+                try {
+                    new RegExp(rule.pattern, rule.flags ?? "u");
+                } catch (error) {
+                    throw new Error(`${where(`utr.lint.rules[${index}].pattern`)}: ${(error as Error).message}`);
+                }
+            }
+        }
     }
 }

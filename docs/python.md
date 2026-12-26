@@ -104,7 +104,16 @@ are also supported. Relative paths are resolved against the configuration file.
 
 Python projects use the shared `*.graph.md` format together with graph tables.
 Tables declare `node:` and `kind: positive|negative`; each node with tables has a
-positive and a negative table. A graph spec:
+positive and a negative table unless the node sets `allow-single-kind: true`.
+A directory may hold several role graphs (`role: <role>[, <role2>]` in the graph
+header); roles must not overlap, tables attach by their `role:` (or explicitly by
+`graph: <id>`), links cannot cross graphs, and `model.graphs` lists every graph
+while `model.graph` is kept for a single graph. A table may set `route: <node>`
+to stop graph route steps at a static predecessor before its steps open a dynamic
+target; a case may override it with `route: <node>` after `## tcN`, and
+`graph_page_for_case(model, case_id)` resolves the case graph Page Object.
+`allow-start-tables: true` permits tables on the start node. Route nodes
+are included in `execution.states`/`execution.path`. A graph spec:
 
 - starts with `open()` of the root page URL;
 - performs route steps from the graph Page Object (`<graph>_graph.py`) — menu
@@ -119,6 +128,38 @@ and `completeness` support both table kinds.
 
 Runtime helpers (`ai_autotest_framework.runtime`): `define_page`, `run_case`,
 `run_chain`, `open_page`, `Data`, `key_of`, `slug`, `transliterate`.
+
+### Graph policy, role matrix and lint rules in Python
+
+`atf.config.py` accepts the same options as `atf.config.mjs`:
+
+```python
+config = define_config(
+    # ...
+    graph={
+        "menuStep": {"text": "open the {label} section", "id": "open-menu-{node}"},
+        "requireKindPairs": True,
+        "allowStartTables": False,
+        "maxLinks": 2,
+    },
+    utr={
+        "lint": {
+            "ruleset": "ru-utr",
+            "rules": [{"id": "CUSTOM-01", "severity": "warning", "pattern": "TODO"}],
+        }
+    },
+)
+```
+
+A table with several roles (`role: guest, customer`) produces one execution per
+role (`execution.role`, id suffix `[role]`, test function suffix `_for_<role>`);
+a chain segment of another role gets its own `page` in `run_chain`, and the
+role fixtures are passed as test arguments. `case_states(model, case_id)` returns
+the start, route and table nodes of a case; edge steps accept `=>` expectations
+(`expected_graph_keys(graph)["checks"]`); case-level `role:`, `tags:` and `path:`
+override the table values after `## tcN`. `create_text_model_source(directory,
+generators=..., options=...)` forwards `options` to the loader. The Python and
+TypeScript ports write the same `model.json`.
 
 ## Generated files
 

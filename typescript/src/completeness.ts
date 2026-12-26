@@ -43,7 +43,7 @@ import {
 } from "./testid-gate.js";
 import { epicOf, readDeferred, readEpicCatalog, readRequirements } from "./requirements.js";
 import { readModelJson } from "./coverage.js";
-import { graphPageId, routeKeysByCase } from "./graph.js";
+import { caseStates, graphPageForCase, graphPageId, modelGraphs, routeKeysByCase } from "./graph.js";
 import { readPageText } from "./model-view.js";
 import { parseCliOptions } from "./cli-options.js";
 import type { CodeReqRef, ProjectConfig, UtrObligationConfig } from "./types.js";
@@ -149,7 +149,6 @@ export function analyzeCompleteness({
     nonUiRoles?: string[];
     utrConfig?: UtrObligationConfig;
 }) {
-    const tablesById = new Map<string, any>((model?.tables ?? []).map((t: any) => [t.id, t]));
     const allRoleKeyword = allKeyword.trim().toLowerCase();
     const nonUiRoleSet = new Set(nonUiRoles.map((r) => r.trim().toLowerCase()));
     const casesByReq = new Map<string, any[]>();
@@ -161,10 +160,15 @@ export function analyzeCompleteness({
         }
     }
 
-    // Route steps of a state graph run through the graph Page Object.
+    // Route steps of a state graph run through the graph Page Object of the
+    // table's graph (`table.graph`); multi-graph models keep one Page Object per role.
     const routeKeys = routeKeysByCase(model);
-    const graphId = model?.graph ? graphPageId(model.graph) : null;
-    const graphPage = graphId ? pages.get(graphId) : undefined;
+    const graphPageOf = (tc: any, route: any): { graphId: string | null; page: PageAnalysis | undefined } => {
+        const ref = graphPageForCase(model, tc?.id ?? "");
+        const graphId: string | null = route?.graph ?? ref.graphId;
+        const pageId = route?.pageId ?? ref.pageId;
+        return { graphId, page: pageId ? pages.get(pageId) : undefined };
+    };
 
     const isCaseRealAutomated = (tc: any): { ok: boolean; weak: string[] } => {
         const page = pages.get(tc.table);
@@ -187,6 +191,7 @@ export function analyzeCompleteness({
         }
         const route = routeKeys.get(tc.id);
         if (route) {
+            const { graphId, page: graphPage } = graphPageOf(tc, route);
             if (!graphPage) {
                 ok = false;
             } else {
@@ -223,6 +228,7 @@ export function analyzeCompleteness({
         ];
         const route = routeKeys.get(tc.id);
         if (route) {
+            const { page: graphPage } = graphPageOf(tc, route);
             for (const key of route.actions) {
                 const info = graphPage?.actions.get(key);
                 if (!info || info.status === "stub") keys.push(`action:${key}`);
@@ -305,24 +311,14 @@ export function analyzeCompleteness({
         const screenDynamic = reqScreens.some((s) => s.includes(":param") || s.includes("{"));
         if (req.kind === "UI" && !isDeferred && cases.length > 0 && reqScreens.length > 0) {
             const caseUrls = new Set<string>();
-            const executionsByCase = new Map<string, typeof model.executions>();
-            for (const execution of model.executions ?? []) {
-                const source = execution.sourceCase ?? execution.caseIds?.[0];
-                if (!source) continue;
-                const list = executionsByCase.get(source) ?? [];
-                list.push(execution);
-                executionsByCase.set(source, list);
-            }
             for (const tc of cases) {
-                const table = tablesById.get(tc.table);
-                const executionStates = (executionsByCase.get(tc.id) ?? []).flatMap((e: any) => e.states ?? []);
-                for (const st of executionStates.length ? executionStates : table?.states ?? []) {
+                for (const st of caseStates(model, tc.id)) {
                     if (st.url) caseUrls.add(normalizeRoute(st.url));
                 }
             }
             const matches = (screen: string): boolean => {
                 if (screen.includes(":param") || screen.includes("{")) {
-                    const parent = screen.replace(/(:\w+|\{[^}]+\}).*$/, "");
+                    const parent = screen.replace(/(:\w+|\{[^}]+\}).*$/, "").replace(/\/+$/, "");
                     if (!parent || parent === "/") return true;
                     return [...caseUrls].some((u) => u === parent || u.startsWith(`${parent}/`));
                 }
@@ -425,6 +421,18 @@ export function analyzeCompleteness({
     const modelRoutesSet = new Set<string>();
     for (const table of model?.tables ?? []) {
         for (const st of table.states ?? []) {
+            if (st.url) modelRoutesSet.add(normalizeRoute(st.url));
+        }
+    }
+    // Graph nodes without tables (start, intermediate) and every node a case
+    // traverses are model states too.
+    for (const graph of modelGraphs(model)) {
+        for (const node of graph.nodes ?? []) {
+            if (node.url) modelRoutesSet.add(normalizeRoute(node.url));
+        }
+    }
+    for (const execution of model?.executions ?? []) {
+        for (const st of execution.states ?? []) {
             if (st.url) modelRoutesSet.add(normalizeRoute(st.url));
         }
     }
@@ -721,8 +729,9 @@ export function collectCompleteness(config: ProjectConfig, { includeInternal = f
     for (const table of model.tables ?? []) {
         pages.set(table.id, analyzePageObject(readPageText(pagesDir, table.id)));
     }
-    if (model.graph) {
-        pages.set(graphPageId(model.graph), analyzePageObject(readPageText(pagesDir, graphPageId(model.graph))));
+    for (const graph of modelGraphs(model)) {
+        const graphStem = graphPageId(graph);
+        pages.set(graphStem, analyzePageObject(readPageText(pagesDir, graphStem)));
     }
 
     const unitRefs = config.app.scanUnitRequirementRefs?.() ?? new Map<string, UnitReqRef[]>();

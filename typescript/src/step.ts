@@ -36,6 +36,10 @@ export interface CaseSegmentData {
     /// can declare the same key without overriding each other.
     actions?: Map<string, StepBody>;
     checks?: Map<string, StepBody>;
+    /// Page of the segment when the chain switches roles (defaults to `context.page`).
+    page?: unknown;
+    /// Extra context values for the segment (fixtures, shared state).
+    context?: Record<string, unknown>;
 }
 
 export interface CaseChainData {
@@ -105,6 +109,8 @@ export async function runChain(data: CaseChainData, context: RunCaseContext): Pr
         await runInStep(segment.name || "segment", async () => {
             const segmentContext: RunCaseContext = {
                 ...context,
+                ...(segment.context ?? {}),
+                ...(segment.page !== undefined ? { page: segment.page } : {}),
                 actions: segment.actions ?? context.actions,
                 checks: segment.checks ?? context.checks,
             };

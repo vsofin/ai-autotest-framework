@@ -48,6 +48,7 @@ from .config import (
     define_config,
     find_config_file,
     load_config,
+    model_options,
     resolve_paths,
     validate_config,
 )
@@ -72,7 +73,14 @@ from .coverage import (
     format_table as format_coverage_table,
 )
 from .data import GENERATORS, Data, create_data
-from .graph import parse_graph_file
+from .graph import (
+    case_states,
+    graph_for_table,
+    graph_page_for_case,
+    model_graphs,
+    parse_graph_file,
+    route_keys_by_case,
+)
 from .keys import is_redundant_id, key_of, resolve_keys, slug, transliterate
 from .manifest import build_requirements_manifest, manifest_command, write_requirements_manifest
 from .model_view import (
@@ -165,7 +173,7 @@ from .utr_obligations import (
     extract_obligations as extract_utr_obligations,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "CONFIG_NAMES",
@@ -185,6 +193,7 @@ __all__ = [
     "build_results_manifest",
     "build_traceability",
     "case_elements",
+    "case_states",
     "cases_corpus",
     "cases_corpus_for_req",
     "check_ratchet",
@@ -237,6 +246,7 @@ __all__ = [
     "lint_text",
     "load_config",
     "load_model",
+    "model_options",
     "load_text_model_dir",
     "manifest_command",
     "model_text",
@@ -252,6 +262,9 @@ __all__ = [
     "parse_cli_options",
     "expected_graph_keys",
     "parse_graph_file",
+    "model_graphs",
+    "graph_for_table",
+    "graph_page_for_case",
     "parse_requirement_code",
     "parse_text_model_file",
     "render_graph_page_stub",
@@ -278,6 +291,7 @@ __all__ = [
     "render_spec",
     "render_traceability",
     "resolve_keys",
+    "route_keys_by_case",
     "resolve_paths",
     "results_command",
     "run_core_check",

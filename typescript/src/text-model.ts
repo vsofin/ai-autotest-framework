@@ -6,6 +6,14 @@
 // Grammar of the `*.model.md` file:
 //   # table: <table.id>
 //   title: <table title>                # optional
+//   node: <graph node>                  # optional, attaches to a graph node
+//   kind: positive | negative           # optional, decision table kind
+//   route: <graph node>                  # optional, route target before table steps
+//   graph: <graph.id>                   # optional, explicit graph for multi-role tables
+//
+// Case-level override:
+//   ## tcN: <text> [REQ-...]
+//   route: <graph node>                 # optional, overrides table route for this case
 //   role: <role>[, <role2>]
 //   tags: <tag1>, <tag2>                # optional
 //   path: /cabinet -> /takt/:id         # or: Cabinet (/cabinet) -> Takt (/takt/:id)
@@ -28,6 +36,7 @@ import type {
     ModelExpectation,
     ModelGraph,
     ModelLink,
+    ModelOptions,
     ModelSource,
     ModelState,
     ModelStep,
@@ -154,6 +163,8 @@ export function parseTextModelFile(
     let tableTitle = "";
     let nodeId = "";
     let tableKind = "";
+    let tableRoute = "";
+    let tableGraph = "";
     let roles: string[] = [];
     let tableTags: string[] = [];
     let states: ModelState[] = [];
@@ -165,6 +176,9 @@ export function parseTextModelFile(
         reqs: string[];
         tags: string[];
         line: number;
+        route: string | null;
+        roles: string[] | null;
+        pathStates: ModelState[] | null;
         links: ModelLink[];
         steps: Array<{
             text: string;
@@ -228,7 +242,18 @@ export function parseTextModelFile(
             if (!reqs.length) {
                 problems.push(`${where}: case tc${num} has no requirement codes in [CODE, ...]`);
             }
-            currentCase = { num, title, reqs, tags: [...new Set([...tableTags, ...tags])], line: lineNum, links: [], steps: [] };
+            currentCase = {
+                num,
+                title,
+                reqs,
+                tags: [...new Set([...tableTags, ...tags])],
+                line: lineNum,
+                route: null,
+                roles: null,
+                pathStates: null,
+                links: [],
+                steps: [],
+            };
             rawCases.push(currentCase);
             currentStep = null;
             continue;
@@ -244,6 +269,8 @@ export function parseTextModelFile(
                 else if (key === "sheet") sheetName = val;
                 else if (key === "node") nodeId = val;
                 else if (key === "kind" || key === "table-kind" || key === "table_kind") tableKind = val.trim().toLowerCase();
+                else if (key === "route") tableRoute = val.trim();
+                else if (key === "graph" || key === "graph-id" || key === "graph_id") tableGraph = val.trim();
                 else if (key === "role" || key === "roles") {
                     roles = val
                         .split(",")
@@ -262,6 +289,41 @@ export function parseTextModelFile(
                 continue;
             }
             problems.push(`${where}: unexpected line outside a case "${trimmed}"`);
+            continue;
+        }
+
+        // Case-level route override: `route: <node>`.
+        if (/^route:/i.test(trimmed)) {
+            const match = /^route:\s*(.*)$/i.exec(trimmed);
+            const value = (match?.[1] ?? "").trim();
+            if (!value) problems.push(`${where}: case route is empty`);
+            else currentCase.route = value;
+            continue;
+        }
+
+        // Case-level overrides: `role:`, `tags:`, `path:`.
+        const caseMeta = /^(roles?|tags|path):\s*(.*)$/i.exec(trimmed);
+        if (caseMeta) {
+            const key = caseMeta[1].toLowerCase();
+            const value = caseMeta[2].trim();
+            if (key === "role" || key === "roles") {
+                const parsed = value
+                    .split(",")
+                    .map((r) => r.trim().toLowerCase())
+                    .filter(Boolean);
+                if (!parsed.length) problems.push(`${where}: case role is empty`);
+                else currentCase.roles = [...new Set(parsed)];
+            } else if (key === "tags") {
+                const parsed = value
+                    .split(",")
+                    .map((t) => t.trim().toLowerCase())
+                    .filter(Boolean);
+                currentCase.tags = [...new Set([...currentCase.tags, ...parsed])];
+            } else {
+                const parsed = parseStatesLine(value);
+                if (!parsed.length) problems.push(`${where}: case path is empty`);
+                else currentCase.pathStates = parsed;
+            }
             continue;
         }
 
@@ -414,6 +476,8 @@ export function parseTextModelFile(
         title: tableTitle || `Table: ${tableId}`,
         node: nodeId || null,
         kind: (tableKind || null) as "positive" | "negative" | null,
+        ...(tableRoute ? { route: tableRoute } : {}),
+        ...(tableGraph ? { graphDeclared: tableGraph } : {}),
         sheet,
         epic: tableMeta.epics.length === 1 ? tableMeta.epics[0] : null,
         feature: tableMeta.features.length === 1 ? tableMeta.features[0] : null,
@@ -461,10 +525,13 @@ export function parseTextModelFile(
             epics: meta.epics,
             features: meta.features,
             stories: rawCase.reqs,
-            roles,
+            roles: rawCase.roles ?? roles,
             tags: rawCase.tags,
             steps,
-            path: tablePath,
+            ...(rawCase.route ? { route: rawCase.route } : {}),
+            ...(rawCase.pathStates
+                ? { path: rawCase.pathStates.map((state) => state.title), states: rawCase.pathStates }
+                : { path: tablePath }),
         };
     });
 
@@ -479,13 +546,16 @@ export function loadTextModelDir(
         catalog,
         deferred = new Set<string>(),
         generators = GENERATORS,
+        options,
     }: {
         requirements?: Map<string, RequirementRecord>;
         catalog?: EpicCatalog;
         deferred?: Set<string>;
         generators?: ReadonlySet<string>;
+        options?: ModelOptions;
     } = {},
 ): { model: TestModel; problems: string[] } {
+    const graphPolicy = options?.graph ?? {};
     const tables: ModelTable[] = [];
     const tc: ModelCase[] = [];
     const problems: string[] = [];
@@ -522,19 +592,124 @@ export function loadTextModelDir(
         .filter((entry) => entry.isFile() && entry.name.endsWith(".graph.md"))
         .map((entry) => entry.name)
         .sort(compareCodePoints);
-    let graph: ModelGraph | undefined;
-    let executions: import("./types.js").ModelExecution[] = [];
+    const graphs: ModelGraph[] = [];
+    const executions: import("./types.js").ModelExecution[] = [];
     if (graphFiles.length) {
-        if (graphFiles.length > 1) {
-            problems.push(`only one graph file is supported in ${dir}; found ${graphFiles.length}`);
+        const parsedGraphs: ModelGraph[] = [];
+        for (const file of graphFiles) {
+            const parsedGraph = parseGraphFile(readFileSync(join(dir, file), "utf8"), file, { generators });
+            problems.push(...parsedGraph.problems);
+            if (parsedGraph.graph) parsedGraphs.push(parsedGraph.graph);
         }
-        const parsedGraph = parseGraphFile(readFileSync(join(dir, graphFiles[0]), "utf8"), graphFiles[0]);
-        problems.push(...parsedGraph.problems);
-        if (parsedGraph.graph) {
-            const attached = attachGraphModel(parsedGraph.graph, tables, tc, graphFiles[0]);
+        // A common graph (without role) cannot share a directory with other
+        // graphs; role graphs must not overlap on a role.
+        const ids = new Map<string, string>();
+        const roleOwners = new Map<string, string>();
+        const commonGraphs = parsedGraphs.filter((item) => !(item.roles ?? []).length);
+        if (commonGraphs.length > 1 || (commonGraphs.length === 1 && parsedGraphs.length > 1)) {
+            for (const item of commonGraphs) {
+                problems.push(
+                    `${item.file ?? "graph"}: graph "${item.id}" has no role and cannot be combined with other graphs in ${dir}`,
+                );
+            }
+        }
+        for (const item of parsedGraphs) {
+            const file = item.file ?? "graph";
+            let valid = true;
+            const previous = ids.get(item.id);
+            if (previous) {
+                problems.push(`${file}: duplicate graph id "${item.id}" (also in ${previous})`);
+                valid = false;
+            } else ids.set(item.id, file);
+            const roles = item.roles ?? [];
+            if (!roles.length && parsedGraphs.length > 1) valid = false;
+            for (const role of roles) {
+                const owner = roleOwners.get(role);
+                if (owner) {
+                    problems.push(`${file}: role "${role}" is already declared by graph "${owner}"`);
+                    valid = false;
+                }
+            }
+            if (!valid) continue;
+            for (const role of roles) roleOwners.set(role, item.id);
+            graphs.push(item);
+        }
+
+        const groupByGraph = new Map<ModelGraph, { tables: ModelTable[]; cases: ModelCase[] }>(
+            graphs.map((item) => [item, { tables: [], cases: [] }]),
+        );
+        const graphById = new Map(graphs.map((item) => [item.id, item]));
+        const casesByTable = new Map<string, ModelCase[]>();
+        for (const item of tc) {
+            const list = casesByTable.get(item.table) ?? [];
+            list.push(item);
+            casesByTable.set(item.table, list);
+        }
+        for (const table of tables) {
+            const nodeId = table.node ?? "";
+            const kind = String(table.kind ?? "").toLowerCase();
+            const explicitId = (table.graphDeclared ?? table.graph ?? "").trim();
+            const routeId = (table.route ?? "").trim();
+            if (!nodeId && !kind && !explicitId && !routeId) continue; // legacy table outside graphs
+            if (!graphs.length) continue;
+            let target: ModelGraph | undefined;
+            if (explicitId) {
+                target = graphById.get(explicitId);
+                if (!target) {
+                    problems.push(`${table.id}: table refers to unknown graph "${explicitId}"`);
+                    continue;
+                }
+                if (!nodeId && !kind) {
+                    problems.push(`${table.id}: table declares graph "${explicitId}" without node: and kind:`);
+                    continue;
+                }
+                const targetRoles = target.roles ?? [];
+                if (targetRoles.length && !table.roles.some((role) => targetRoles.includes(role))) {
+                    problems.push(
+                        `${table.id}: table role(s) [${table.roles.join(", ")}] do not match graph "${target.id}" role(s) [${targetRoles.join(", ")}]`,
+                    );
+                    continue;
+                }
+            } else {
+                if (!nodeId && !kind) continue;
+                const matches = graphs.filter((item) => {
+                    const graphRoles = item.roles ?? [];
+                    return !graphRoles.length || table.roles.some((role) => graphRoles.includes(role));
+                });
+                if (!matches.length) {
+                    problems.push(
+                        `${table.id}: table with node/kind has role(s) [${table.roles.join(", ")}] not covered by any graph`,
+                    );
+                    continue;
+                }
+                if (matches.length > 1) {
+                    problems.push(
+                        `${table.id}: table matches several graphs (${matches.map((item) => item.id).join(", ")}); add explicit graph: <id>`,
+                    );
+                    continue;
+                }
+                target = matches[0];
+            }
+            const group = groupByGraph.get(target)!;
+            group.tables.push(table);
+            group.cases.push(...(casesByTable.get(table.id) ?? []));
+        }
+        const caseGraphById = new Map<string, string>();
+        for (const [item, group] of groupByGraph) {
+            for (const caseItem of group.cases) caseGraphById.set(caseItem.id, item.id);
+        }
+        for (const item of graphs) {
+            const group = groupByGraph.get(item)!;
+            const attached = attachGraphModel(
+                item,
+                group.tables,
+                group.cases,
+                item.file ?? "graph",
+                caseGraphById,
+                graphPolicy,
+            );
             problems.push(...attached.problems);
-            graph = attached.graph;
-            executions = attached.executions;
+            executions.push(...attached.executions);
         }
     }
 
@@ -548,12 +723,13 @@ export function loadTextModelDir(
         }
     }
 
+    const graph = graphs.length === 1 ? graphs[0] : undefined;
     return {
         model: {
-            format: graph ? "graph" : "text",
+            format: graphs.length ? "graph" : "text",
             tables,
             tc,
-            ...(graph ? { graph, executions } : {}),
+            ...(graphs.length ? { graphs, ...(graph ? { graph } : {}), executions } : {}),
         },
         problems,
     };
@@ -562,20 +738,26 @@ export function loadTextModelDir(
 /// Create a `ModelSource` for a `*.model.md` directory.
 export function createTextModelSource(
     dir: string,
-    { generators }: { generators?: ReadonlySet<string> } = {},
+    { generators, options }: { generators?: ReadonlySet<string>; options?: ModelOptions } = {},
 ): ModelSource {
     // `directory` is public so `loadConfig` can resolve a relative path against
     // the configuration file, exactly like the Python package does.
-    const source: ModelSource & { directory: string; generators?: ReadonlySet<string> } = {
+    const source: ModelSource & {
+        directory: string;
+        generators?: ReadonlySet<string>;
+        options?: ModelOptions;
+    } = {
         kind: "text",
         directory: dir,
         generators,
+        options,
         load: (ctx) =>
             loadTextModelDir(source.directory, {
                 requirements: ctx.requirements,
                 catalog: ctx.catalog,
                 deferred: ctx.deferred,
                 generators: ctx.generators ?? source.generators,
+                options: ctx.options ?? source.options,
             }),
     };
     return source;
@@ -598,6 +780,8 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
     }
     if (table.node) lines.push(`node: ${table.node}`);
     if (table.kind) lines.push(`kind: ${table.kind}`);
+    if (table.route) lines.push(`route: ${table.route}`);
+    if (table.graphDeclared) lines.push(`graph: ${table.graphDeclared}`);
     if (table.sheet && table.sheet !== table.roles[0]) {
         lines.push(`sheet: ${table.sheet}`);
     }
@@ -623,6 +807,16 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
         const reqPart = item.reqs.length ? ` [${item.reqs.join(", ")}]` : "";
         const titlePart = item.title ? `: ${item.title}` : "";
         lines.push(`## tc${item.num}${titlePart}${reqPart}${tagPart}`);
+        if (item.route && item.route !== table.route) lines.push(`route: ${item.route}`);
+        if (item.roles.length && item.roles.join(",") !== (table.roles ?? []).join(",")) {
+            lines.push(`role: ${item.roles.join(", ")}`);
+        }
+        if (item.states?.length && JSON.stringify(item.states) !== JSON.stringify(table.states ?? [])) {
+            const stateParts = item.states.map((st) =>
+                st.title && st.title !== st.url ? `${st.title} (${st.url})` : st.url,
+            );
+            lines.push(`path: ${stateParts.join(" -> ")}`);
+        }
 
         for (const step of item.steps) {
             const autoKey = autoActions.keys[aIdx++];

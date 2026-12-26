@@ -1,7 +1,8 @@
-"""English UTR linter: Simplified Technical English rules for requirement text.
+"""UTR linter: requirement text rules for CI.
 
-Implements a deterministic subset for CI:
+Two built-in rule sets (option `ruleset`) plus project regex rules:
 
+ste100 (English, default):
   STE-01  sentence too long (20 words strict, 25 words normal)
   STE-02  semicolon — write two sentences
   STE-03  passive voice — name the actor
@@ -9,9 +10,23 @@ Implements a deterministic subset for CI:
   STE-05  contraction — write the full form
   STE-06  phrasal verb — use one verb
   STE-07  nominalization — use the verb form
+
+ru-utr (Russian, deterministic subset without morphology):
+  RU-01  sentence too long (20 words strict, 25 words normal)
+  RU-02  semicolon — write two sentences
+  RU-03  bureaucratism — write simpler
+  RU-04  verb and verbal noun — keep one verb
+  RU-05  passive voice — name the actor
+  RU-06  complex sentence — split it
+  RU-07  vague formulation — name a number, term or feature
+  RU-08  marketing word — replace with a measurable feature
+  RU-09  dangling conjunction at the end of a sentence
+
+Both rule sets:
   UTR-01  malformed requirement code in a table
   UTR-02  requirement table row has fewer than 5 columns
   UTR-03  empty required cell in a requirement row
+  CUSTOM  project rules from `utr.lint.rules` (id, severity, pattern, flags, message)
 """
 
 from __future__ import annotations
@@ -64,6 +79,60 @@ _NOMINALIZATION = re.compile(
 _BOUNDARY = re.compile(r'[.!?]+(?=\s+(?:["“\'(]?[A-Z0-9])|$)')
 
 
+def _ru(body: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\w)(?:{body})(?!\w)", re.IGNORECASE)
+
+
+_RU_BUREAUCRATISM = _ru(
+    r"в\s+рамках|в\s+целях|с\s+целью|в\s+связи\s+с|вследствие|в\s+этой\s+связи|на\s+основании|"
+    r"в\s+настоящее\s+время|в\s+настоящий\s+момент|на\s+сегодняшний\s+день|на\s+данный\s+момент|"
+    r"в\s+данном\s+случае|явля(?:ется|ться)|име(?:ет|ют)\s+место|следует\s+(?:отметить|подчеркнуть|учитывать)|"
+    r"необходимо\s+отметить|важно\s+отметить|представляется\s+(?:необходимым|возможным)|"
+    r"является\s+целесообразным|имеющ(?:ий|ая|ее|ие|его|ей|их)(?:ся)?|являющ(?:ий|ая|ее|ие|его|ей|их)(?:ся)?|"
+    r"в\s+силу|до\s+сих\s+пор|таким\s+образом|отмечается,\s+что|в\s+результате\s+чего|"
+    r"не\s+представляется\s+возможным|данн(?:ый|ая|ое|ые|ого|ом)"
+)
+_RU_VERB_OBJECT_NOUN = _ru(
+    r"(?:произвед|произвест|производ|выполн|осуществ|провед|провес|провод|предостав|обеспеч|оказа|оказыва|"
+    r"приня|принима|соверш|введ|ввест|ввод|сдела)[а-яё]*\s+(?:в\s+|во\s+|на\s+)?"
+    r"[а-яё]+(?:ние|ния|нию|нием|нии|ция|ции|цию|цией|ость|ости|ка|ки|ку|ке|ок)"
+)
+_RU_PASSIVE_VOICE = _ru(
+    r"(?:был|была|было|были|будет|будут|стал|стала|стало|стали)\s+[а-яё]+(?:н|ен|ан|ян|ён|т)(?:[аоы])?"
+)
+_RU_VAGUE_FORMULATION = _ru(
+    r"как\s+можно\s+(?:скорее|быстрее)|в\s+ближайшее\s+время|в\s+кратчайшие\s+сроки|в\s+ряде\s+случаев|"
+    r"в\s+некоторых\s+случаях|в\s+отдельных\s+случаях|некоторое\s+время|некоторый\s+период|"
+    r"каким-либо\s+образом|любым\s+способом|как\s+угодно|в\s+разумных\s+пределах|"
+    r"соответствующим\s+образом|надлежащим\s+образом|оптимальным\s+образом|при\s+необходимости|"
+    r"в\s+случае\s+необходимости|как\s+правило|по\s+возможности|насколько\s+возможно|и\s+так\s+далее|"
+    r"и\s+т\.\s?д\.|и\s+т\.\s?п\.|и\s+тому\s+подобное|"
+    r"работа(?:ет|ют|ать)\s+корректно|не\s+работает\s+как\s+следует|"
+    r"достаточно\s+(?:большой|маленький|длинный|короткий|высокий|низкий|быстрый|медленный|широкий|узкий|"
+    r"глубокий|л[её]гкий|т[яё]жёлый|сложный|простой|частый|редкий|близкий|дал[её]кий|хороший|плохой|"
+    r"слабый|сильный|ж[её]сткий|мягкий|строгий|новый|старый)"
+)
+_RU_MARKETING = _ru(
+    r"уникальн[а-яё]*|инновационн[а-яё]*|революционн[а-яё]*|оптимальн[а-яё]*|идеальн[а-яё]*|"
+    r"лучш[а-яё]*|мощн[а-яё]*|высокопроизводительн[а-яё]*|масштабируем[а-яё]*|интуитивн[а-яё]*|"
+    r"бесшовн[а-яё]*|впечатляющ[а-яё]*|флагманск[а-яё]*|передов[а-яё]*|эффективн[а-яё]*|ультрасовременн[а-яё]*"
+)
+_RU_DANGLING_CONJUNCTION = re.compile(r"(?:^|\s)(?:и|или|либо|а|но|а\s+также|и/или)$", re.IGNORECASE)
+_RU_COMPLEX_MARKERS = [
+    _ru(marker)
+    for marker in (
+        r"и", r"или", r"а", r"но", r"же", r"ли", r"бы", r"то\s+есть", r"а\s+также", r"который",
+        r"которая", r"которое", r"которые", r"которых", r"которым", r"которого", r"которой", r"если",
+        r"когда", r"пока", r"поскольку", r"хотя", r"чтобы", r"в\s+случае", r"после\s+того", r"также",
+        r"следовательно", r"поэтому", r"иначе", r"однако", r"потому\s+что", r"несмотря\s+на",
+    )
+]
+
+
+def _count_ru_complex_markers(text: str) -> int:
+    return sum(len(marker.findall(text)) for marker in _RU_COMPLEX_MARKERS)
+
+
 def _split_sentences(text: str) -> list[dict[str, Any]]:
     chunks: list[dict[str, Any]] = []
     start = 0
@@ -96,49 +165,160 @@ def _push(findings, file, line, column, rule, severity, message) -> None:
 def _lint_sentence(findings, file, line, base_column, raw, options) -> None:
     text = _blank_inline_code(raw)
     words = _word_count(text)
+    ruleset = options.get("ruleset", "ste100")
     if words > options["max_words"]:
         _push(
             findings,
             file,
             line,
             base_column,
-            "STE-01",
+            "RU-01" if ruleset == "ru-utr" else "STE-01",
             "error" if options["mode"] == "strict" else "warning",
-            f"sentence has {words} words; the limit is {options['max_words']} — split it",
+            (
+                f"в предложении {words} слов; предел — {options['max_words']}, разделите его"
+                if ruleset == "ru-utr"
+                else f"sentence has {words} words; the limit is {options['max_words']} — split it"
+            ),
         )
     if ";" in text:
-        _push(findings, file, line, base_column, "STE-02", "warning", "semicolon — write two sentences")
-    for match in _CONTRACTION.finditer(text):
         _push(
             findings,
             file,
             line,
             base_column,
-            "STE-05",
+            "RU-02" if ruleset == "ru-utr" else "STE-02",
             "warning",
-            f'contraction "{match.group(0)}"; write the full form',
+            "точка с запятой — напишите два предложения"
+            if ruleset == "ru-utr"
+            else "semicolon — write two sentences",
         )
-    for match in _PASSIVE.finditer(text):
-        _push(
-            findings, file, line, base_column, "STE-03", "warning", f'passive voice "{match.group(0)}"; name the actor'
-        )
-    for match in _PHRASAL.finditer(text):
-        _push(findings, file, line, base_column, "STE-06", "warning", f'phrasal verb "{match.group(0)}"; use one verb')
-    for match in _NOMINALIZATION.finditer(text):
-        _push(
-            findings,
-            file,
-            line,
-            base_column,
-            "STE-07",
-            "warning",
-            f'nominalization "{match.group(0)}"; use the verb form',
-        )
-    allowed = {word.lower() for word in options.get("allowed_words") or []}
-    for match in _WORD.finditer(text):
-        word = match.group(0).lower().rstrip(".,;:")
-        if word in _HEDGES and word not in allowed:
-            _push(findings, file, line, base_column, "STE-04", "warning", f'vague or hedged word "{match.group(0)}"')
+    if ruleset == "ru-utr":
+        for match in _RU_BUREAUCRATISM.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "RU-03",
+                "warning",
+                f'канцеляризм "{match.group(0)}"; напишите проще',
+            )
+        for match in _RU_VERB_OBJECT_NOUN.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "RU-04",
+                "warning",
+                f'глагол и отглагольное существительное "{match.group(0)}"; оставьте один глагол',
+            )
+        for match in _RU_PASSIVE_VOICE.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "RU-05",
+                "warning",
+                f'пассивный залог "{match.group(0)}"; назовите исполнителя',
+            )
+        complex_markers = _count_ru_complex_markers(text)
+        if words >= 10 and complex_markers >= 4:
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "RU-06",
+                "warning",
+                f"сложное предложение: {complex_markers} связок; разделите его",
+            )
+        for match in _RU_VAGUE_FORMULATION.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "RU-07",
+                "warning",
+                f'расплывчатая формулировка "{match.group(0)}"; назовите число, срок или признак',
+            )
+        for match in _RU_MARKETING.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "RU-08",
+                "warning",
+                f'маркетинговое слово "{match.group(0)}"; замените измеримым признаком',
+            )
+        if _RU_DANGLING_CONJUNCTION.search(text.rstrip(".!? ").strip()):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "RU-09",
+                "warning",
+                "элемент заканчивается союзом; уберите союз или допишите продолжение",
+            )
+    else:
+        for match in _CONTRACTION.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "STE-05",
+                "warning",
+                f'contraction "{match.group(0)}"; write the full form',
+            )
+        for match in _PASSIVE.finditer(text):
+            _push(
+                findings, file, line, base_column, "STE-03", "warning", f'passive voice "{match.group(0)}"; name the actor'
+            )
+        for match in _PHRASAL.finditer(text):
+            _push(findings, file, line, base_column, "STE-06", "warning", f'phrasal verb "{match.group(0)}"; use one verb')
+        for match in _NOMINALIZATION.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                "STE-07",
+                "warning",
+                f'nominalization "{match.group(0)}"; use the verb form',
+            )
+        allowed = {word.lower() for word in options.get("allowed_words") or []}
+        for match in _WORD.finditer(text):
+            word = match.group(0).lower().rstrip(".,;:")
+            if word in _HEDGES and word not in allowed:
+                _push(findings, file, line, base_column, "STE-04", "warning", f'vague or hedged word "{match.group(0)}"')
+    for rule in options.get("rules") or []:
+        pattern_flags = 0
+        for flag in str(rule.get("flags") or ""):
+            if flag == "i":
+                pattern_flags |= re.IGNORECASE
+            elif flag == "m":
+                pattern_flags |= re.MULTILINE
+            elif flag == "s":
+                pattern_flags |= re.DOTALL
+        try:
+            pattern = re.compile(str(rule.get("pattern") or ""), pattern_flags)
+        except re.error:
+            continue
+        for match in pattern.finditer(text):
+            _push(
+                findings,
+                file,
+                line,
+                base_column,
+                str(rule.get("id") or "CUSTOM"),
+                str(rule.get("severity") or "warning"),
+                str(rule.get("message") or f'matched "{match.group(0)}"'),
+            )
 
 
 def lint_text(text: str, file: str, options: dict[str, Any] | None = None) -> list[LintFinding]:
@@ -148,6 +328,8 @@ def lint_text(text: str, file: str, options: dict[str, Any] | None = None) -> li
         "mode": mode,
         "max_words": options.get("maxWords", options.get("max_words", 25 if mode == "normal" else 20)),
         "allowed_words": options.get("allowedWords", options.get("allowed_words", [])),
+        "ruleset": options.get("ruleset", "ste100"),
+        "rules": options.get("rules") or [],
     }
     findings: list[LintFinding] = []
     lines = re.split(r"\r?\n", text)
@@ -284,7 +466,19 @@ def utr_lint_command(config: Any, argv: list[str]) -> int:
             print(f"UTR lint: path not found: {path}", file=os.sys.stderr)
             return 2
     mode = "normal" if option_string(options, "mode") == "normal" else "strict"
-    findings = lint_paths(paths, {"mode": mode})
+    utr_cfg = config.get("utr") if isinstance(config, dict) else None
+    lint = (utr_cfg or {}).get("lint") if isinstance(utr_cfg, dict) else None
+    lint = lint if isinstance(lint, dict) else {}
+    lint_options: dict[str, Any] = {"mode": mode, "rules": lint.get("rules") or []}
+    if lint.get("ruleset"):
+        lint_options["ruleset"] = lint["ruleset"]
+    max_words = lint.get("maxWords", lint.get("max_words"))
+    if max_words is not None:
+        lint_options["maxWords"] = max_words
+    allowed_words = lint.get("allowedWords", lint.get("allowed_words"))
+    if allowed_words:
+        lint_options["allowedWords"] = allowed_words
+    findings = lint_paths(paths, lint_options)
 
     if options.get("json") is True:
         print(json.dumps({"mode": mode, "findings": findings}, ensure_ascii=False, indent=2))

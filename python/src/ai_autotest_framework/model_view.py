@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .config import model_options
 from .keys import key_of
 from .page_ast import read_page_module_text
 from .requirements import epic_of, read_deferred, read_epic_catalog, read_requirements
@@ -83,26 +84,31 @@ def load_model_source(
     catalog: Any = None,
     deferred: Any = None,
     generators: Any = None,
+    options: Any = None,
 ) -> dict[str, Any]:
-    """Call a model source's `load`, passing `generators` only when accepted."""
+    """Call a model source's `load`, passing `generators` and `options` only when accepted."""
     kwargs: dict[str, Any] = {
         "requirements": requirements,
         "catalog": catalog,
         "deferred": deferred,
     }
     load_fn = source.load
-    accepts_generators = False
+    accepts_kwargs = False
+    params: set[str] = set()
     try:
         signature = inspect.signature(load_fn)
     except (TypeError, ValueError):
-        accepts_generators = True
+        accepts_kwargs = True
     else:
         for parameter in signature.parameters.values():
-            if parameter.kind == inspect.Parameter.VAR_KEYWORD or parameter.name == "generators":
-                accepts_generators = True
-                break
-    if accepts_generators:
+            if parameter.kind == inspect.Parameter.VAR_KEYWORD:
+                accepts_kwargs = True
+            else:
+                params.add(parameter.name)
+    if accepts_kwargs or "generators" in params:
         kwargs["generators"] = generators
+    if accepts_kwargs or "options" in params:
+        kwargs["options"] = options
     return load_fn(**kwargs)
 
 
@@ -124,6 +130,7 @@ def load_model(
     requirements = read_requirements(docs_dir, catalog)
     deferred = read_deferred(deferred_path)
     generators = set(config["dataGenerators"]) if config.get("dataGenerators") else None
+    options = model_options(config)
     if model_dir != paths["modelDir"]:
         loaded = load_text_model_dir(
             model_dir,
@@ -131,6 +138,7 @@ def load_model(
             catalog=catalog,
             deferred=deferred,
             generators=generators,
+            options=options,
         )
     else:
         loaded = load_model_source(
@@ -139,6 +147,7 @@ def load_model(
             catalog=catalog,
             deferred=deferred,
             generators=generators,
+            options=options,
         )
     base_model = loaded["model"]
     problems = list(loaded.get("problems", []))
@@ -170,6 +179,8 @@ def load_model(
     }
     if "graph" in base_model:
         model["graph"] = base_model["graph"]
+    if "graphs" in base_model:
+        model["graphs"] = base_model["graphs"]
     if "executions" in base_model:
         model["executions"] = base_model["executions"]
     coverage = _compute_coverage(cases, requirements, deferred)
@@ -225,6 +236,13 @@ def diff_models(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[st
         "steps": {"added": [], "removed": [], "changed": []},
         "expects": {"added": [], "removed": [], "changed": []},
         "requirements": {"added": [], "removed": []},
+        "graphs": {
+            "added": [],
+            "removed": [],
+            "nodes": {"added": [], "removed": [], "changed": []},
+            "edges": {"added": [], "removed": [], "changed": []},
+        },
+        "executions": {"added": [], "removed": [], "changed": []},
     }
     before_tables = {table["id"]: table for table in (before or {}).get("tables", [])}
     after_tables = {table["id"]: table for table in after.get("tables", [])}
@@ -290,6 +308,100 @@ def diff_models(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[st
     after_reqs = {code for case in after.get("tc", []) for code in case.get("reqs", [])}
     result["requirements"]["added"] = sorted(after_reqs - before_reqs)
     result["requirements"]["removed"] = sorted(before_reqs - after_reqs)
+
+    # Graphs: nodes, edges and their steps.
+    def graphs_of(model: dict[str, Any] | None) -> list[dict[str, Any]]:
+        graphs = (model or {}).get("graphs") or []
+        if graphs:
+            return list(graphs)
+        graph = (model or {}).get("graph")
+        return [graph] if graph else []
+
+    before_graphs = {graph["id"]: graph for graph in graphs_of(before)}
+    after_graphs = {graph["id"]: graph for graph in graphs_of(after)}
+    result["graphs"]["added"] = [graph_id for graph_id in after_graphs if graph_id not in before_graphs]
+    result["graphs"]["removed"] = [graph_id for graph_id in before_graphs if graph_id not in after_graphs]
+
+    def step_signature(steps: list[dict[str, Any]] | None) -> str:
+        return json.dumps(
+            [
+                {
+                    "text": step.get("text"),
+                    "id": step.get("id"),
+                    "data": step.get("data"),
+                    "expects": [
+                        {"text": exp.get("text"), "id": exp.get("id"), "data": exp.get("data")}
+                        for exp in (step.get("expects") or [])
+                    ],
+                }
+                for step in (steps or [])
+            ],
+            ensure_ascii=False,
+        )
+
+    for graph_id, graph in after_graphs.items():
+        previous = before_graphs.get(graph_id)
+        if not previous:
+            continue
+        before_nodes = {node["id"]: node for node in previous.get("nodes") or []}
+        after_nodes = {node["id"]: node for node in graph.get("nodes") or []}
+        for node_id in after_nodes:
+            if node_id not in before_nodes:
+                result["graphs"]["nodes"]["added"].append({"graph": graph_id, "id": node_id})
+        for node_id in before_nodes:
+            if node_id not in after_nodes:
+                result["graphs"]["nodes"]["removed"].append({"graph": graph_id, "id": node_id})
+        for node_id, node in after_nodes.items():
+            old = before_nodes.get(node_id)
+            if not old:
+                continue
+            changes = [
+                field
+                for field in ("title", "url", "menu", "start", "afterAuth", "allowSingleKind", "allowStartTables")
+                if (old.get(field) or "") != (node.get(field) or "")
+            ]
+            if changes:
+                result["graphs"]["nodes"]["changed"].append({"graph": graph_id, "id": node_id, "changes": changes})
+        before_edges = {edge["id"]: edge for edge in previous.get("edges") or []}
+        after_edges = {edge["id"]: edge for edge in graph.get("edges") or []}
+        for edge_id in after_edges:
+            if edge_id not in before_edges:
+                result["graphs"]["edges"]["added"].append({"graph": graph_id, "id": edge_id})
+        for edge_id in before_edges:
+            if edge_id not in after_edges:
+                result["graphs"]["edges"]["removed"].append({"graph": graph_id, "id": edge_id})
+        for edge_id, edge in after_edges.items():
+            old = before_edges.get(edge_id)
+            if not old:
+                continue
+            changes: list[str] = []
+            if old.get("source") != edge.get("source") or old.get("target") != edge.get("target"):
+                changes.append("endpoints")
+            if step_signature(old.get("steps")) != step_signature(edge.get("steps")):
+                changes.append("steps")
+            if changes:
+                result["graphs"]["edges"]["changed"].append({"graph": graph_id, "id": edge_id, "changes": changes})
+
+    # Executions: chains, route steps, roles.
+    before_executions = {item["id"]: item for item in (before or {}).get("executions") or []}
+    after_executions = {item["id"]: item for item in after.get("executions") or []}
+    result["executions"]["added"] = [item_id for item_id in after_executions if item_id not in before_executions]
+    result["executions"]["removed"] = [item_id for item_id in before_executions if item_id not in after_executions]
+    for item_id, execution in after_executions.items():
+        old = before_executions.get(item_id)
+        if not old:
+            continue
+        changes = []
+        if (old.get("path") or []) != (execution.get("path") or []):
+            changes.append("path")
+        if (old.get("role") or "") != (execution.get("role") or ""):
+            changes.append("role")
+        if (old.get("caseIds") or []) != (execution.get("caseIds") or []):
+            changes.append("cases")
+        if (old.get("links") or 0) != (execution.get("links") or 0):
+            changes.append("links")
+        if changes:
+            result["executions"]["changed"].append({"id": item_id, "changes": changes})
     return result
 
 
@@ -336,6 +448,26 @@ def format_diff(diff: dict[str, Any]) -> str:
         )
     add_list("+ requirements", [f"+ {item}" for item in diff["requirements"]["added"]])
     add_list("− requirements", [f"− {item}" for item in diff["requirements"]["removed"]])
+    add_list("+ graphs", [f"+ {item}" for item in diff["graphs"]["added"]])
+    add_list("− graphs", [f"− {item}" for item in diff["graphs"]["removed"]])
+    for item in diff["graphs"]["nodes"]["added"]:
+        lines.append(f"+ node {item['graph']}/{item['id']}")
+    for item in diff["graphs"]["nodes"]["removed"]:
+        lines.append(f"− node {item['graph']}/{item['id']}")
+    for item in diff["graphs"]["nodes"]["changed"]:
+        lines.append(f"~ node {item['graph']}/{item['id']}: {', '.join(item['changes'])}")
+    for item in diff["graphs"]["edges"]["added"]:
+        lines.append(f"+ edge {item['graph']}/{item['id']}")
+    for item in diff["graphs"]["edges"]["removed"]:
+        lines.append(f"− edge {item['graph']}/{item['id']}")
+    for item in diff["graphs"]["edges"]["changed"]:
+        lines.append(f"~ edge {item['graph']}/{item['id']}: {', '.join(item['changes'])}")
+    for item in diff["executions"]["added"]:
+        lines.append(f"+ execution {item}")
+    for item in diff["executions"]["removed"]:
+        lines.append(f"− execution {item}")
+    for item in diff["executions"]["changed"]:
+        lines.append(f"~ execution {item['id']}: {', '.join(item['changes'])}")
     return "\n".join(lines) if lines else "No changes."
 
 

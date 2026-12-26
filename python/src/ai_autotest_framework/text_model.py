@@ -9,6 +9,10 @@
     path: /cabinet -> /takt/:id         # or: Cabinet (/cabinet) -> Takt (/takt/:id)
 
     ## tc1: <description> [REQ-A-01, REQ-A-02] @tag
+    route: <graph node>                 # optional graph route override
+    role: <role>[, <role2>]             # optional roles of this case (role matrix)
+    tags: <tag1>, <tag2>                # optional extra tags
+    path: /a -> /b                      # optional states of this case (legacy tables)
     - <step text> [#explicit-id] [| "literal" or Data.fn(...)]
       => <expectation text> [#explicit-id] [REQ-A-01] [| "literal" or Data.fn(...)]
 """
@@ -127,6 +131,8 @@ def parse_text_model_file(
     table_title = ""
     node_id = ""
     table_kind = ""
+    table_route = ""
+    table_graph = ""
     roles: list[str] = []
     table_tags: list[str] = []
     states: list[dict[str, str]] = []
@@ -178,6 +184,8 @@ def parse_text_model_file(
                 "reqs": reqs,
                 "tags": list(dict.fromkeys([*table_tags, *tags])),
                 "line": line_num,
+                "roles": None,
+                "path_states": None,
                 "steps": [],
                 "links": [],
             }
@@ -198,6 +206,10 @@ def parse_text_model_file(
                     node_id = val
                 elif key in ("kind", "table-kind", "table_kind"):
                     table_kind = val.strip().lower()
+                elif key == "route":
+                    table_route = val.strip()
+                elif key in ("graph", "graph-id", "graph_id"):
+                    table_graph = val.strip()
                 elif key in ("role", "roles"):
                     roles = [item.strip().lower() for item in val.split(",") if item.strip()]
                 elif key == "tags":
@@ -208,6 +220,38 @@ def parse_text_model_file(
                     problems.append(f'{where}: unknown table field "{key}"')
                 continue
             problems.append(f'{where}: unexpected line outside a case "{trimmed}"')
+            continue
+
+        if trimmed.lower().startswith("route:"):
+            if current_case is None:
+                problems.append(f"{where}: case route without a case")
+                continue
+            value = trimmed.split(":", 1)[1].strip()
+            if not value:
+                problems.append(f"{where}: case route is empty")
+            else:
+                current_case["route"] = value
+            continue
+
+        case_meta = re.match(r"^(roles?|tags|path):\s*(.*)$", trimmed, re.IGNORECASE)
+        if case_meta:
+            key = case_meta.group(1).lower()
+            value = case_meta.group(2).strip()
+            if key in ("role", "roles"):
+                parsed_roles = [item.strip().lower() for item in value.split(",") if item.strip()]
+                if not parsed_roles:
+                    problems.append(f"{where}: case role is empty")
+                else:
+                    current_case["roles"] = list(dict.fromkeys(parsed_roles))
+            elif key == "tags":
+                parsed_tags = [item.strip().lower() for item in value.split(",") if item.strip()]
+                current_case["tags"] = list(dict.fromkeys([*current_case["tags"], *parsed_tags]))
+            else:
+                parsed_states = _parse_states_line(value)
+                if not parsed_states:
+                    problems.append(f"{where}: case path is empty")
+                else:
+                    current_case["path_states"] = parsed_states
             continue
 
         if trimmed.startswith("->"):
@@ -225,7 +269,7 @@ def parse_text_model_file(
             if not target_node:
                 problems.append(f"{where}: link requires a target node")
                 continue
-            current_case["links"].append({"node": target_node, "cases": target_cases, "line": line_num})
+            current_case["links"].append({"node": target_node, "cases": target_cases})
             continue
 
         if trimmed.startswith("- "):
@@ -353,6 +397,10 @@ def parse_text_model_file(
         "path": table_path,
         "states": states,
     }
+    if table_route:
+        table["route"] = table_route
+    if table_graph:
+        table["graphDeclared"] = table_graph
 
     action_index = 0
     check_index = 0
@@ -389,10 +437,18 @@ def parse_text_model_file(
                 "epics": epics,
                 "features": features,
                 "stories": raw_case["reqs"],
-                "roles": roles,
+                "roles": raw_case.get("roles") or roles,
                 "tags": raw_case["tags"],
                 "steps": steps,
-                "path": table_path,
+                **({"route": raw_case["route"]} if raw_case.get("route") else {}),
+                **(
+                    {
+                        "path": [state["title"] for state in raw_case["path_states"]],
+                        "states": raw_case["path_states"],
+                    }
+                    if raw_case.get("path_states")
+                    else {"path": table_path}
+                ),
             }
         )
 
@@ -406,7 +462,9 @@ def load_text_model_dir(
     catalog: dict[str, Any] | None = None,
     deferred: set[str] | None = None,
     generators: set[str] | frozenset[str] | None = None,
+    options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    graph_policy = (options or {}).get("graph") or {}
     tables: list[dict[str, Any]] = []
     cases: list[dict[str, Any]] = []
     problems: list[str] = []
@@ -439,21 +497,128 @@ def load_text_model_dir(
         cases.extend(parsed["cases"])
 
     graph_files = sorted((p for p in path.iterdir() if p.is_file() and p.name.endswith(".graph.md")), key=lambda p: p.name)
-    graph = None
+    graphs: list[dict[str, Any]] = []
     executions: list[dict[str, Any]] = []
     if graph_files:
-        if len(graph_files) > 1:
-            problems.append(f"only one graph file is supported in {directory}; found {len(graph_files)}")
         from .graph import attach_graph_model, parse_graph_file
 
-        parsed_graph = parse_graph_file(graph_files[0].read_text(encoding="utf-8"), graph_files[0].name)
-        problems.extend(parsed_graph["problems"])
-        graph = parsed_graph["graph"]
-        if graph is not None:
-            graph_problems, attached = attach_graph_model(graph, tables, cases, file_label=graph_files[0].name)
+        parsed_graphs: list[dict[str, Any]] = []
+        for graph_file in graph_files:
+            parsed_graph = parse_graph_file(
+                graph_file.read_text(encoding="utf-8"), graph_file.name, generators=generators
+            )
+            problems.extend(parsed_graph["problems"])
+            if parsed_graph["graph"] is not None:
+                parsed_graphs.append(parsed_graph["graph"])
+
+        # A common graph (without role) cannot share a directory with other
+        # graphs; role graphs must not overlap on a role.
+        ids: dict[str, str] = {}
+        role_owners: dict[str, str] = {}
+        common_graphs = [item for item in parsed_graphs if not (item.get("roles") or [])]
+        if len(common_graphs) > 1 or (len(common_graphs) == 1 and len(parsed_graphs) > 1):
+            for item in common_graphs:
+                problems.append(
+                    f'{item.get("file") or "graph"}: graph "{item["id"]}" has no role '
+                    f"and cannot be combined with other graphs in {directory}"
+                )
+        for item in parsed_graphs:
+            file_label = item.get("file") or "graph"
+            valid = True
+            previous = ids.get(item["id"])
+            if previous:
+                problems.append(f'{file_label}: duplicate graph id "{item["id"]}" (also in {previous})')
+                valid = False
+            else:
+                ids[item["id"]] = file_label
+            item_roles = item.get("roles") or []
+            if not item_roles and len(parsed_graphs) > 1:
+                valid = False
+            for role in item_roles:
+                owner = role_owners.get(role)
+                if owner:
+                    problems.append(f'{file_label}: role "{role}" is already declared by graph "{owner}"')
+                    valid = False
+            if not valid:
+                continue
+            for role in item_roles:
+                role_owners[role] = item["id"]
+            graphs.append(item)
+
+        group_by_graph: dict[str, dict[str, list[dict[str, Any]]]] = {
+            item["id"]: {"tables": [], "cases": []} for item in graphs
+        }
+        graph_by_id = {item["id"]: item for item in graphs}
+        cases_by_table: dict[str, list[dict[str, Any]]] = {}
+        for item in cases:
+            cases_by_table.setdefault(item["table"], []).append(item)
+        for table in tables:
+            node_id = table.get("node") or ""
+            kind = str(table.get("kind") or "").lower()
+            explicit_id = str(table.get("graphDeclared") or table.get("graph") or "").strip()
+            route_id = str(table.get("route") or "").strip()
+            if not node_id and not kind and not explicit_id and not route_id:
+                continue  # legacy table outside graphs
+            if not graphs:
+                continue
+            target: dict[str, Any] | None = None
+            table_roles = table.get("roles") or []
+            if explicit_id:
+                target = graph_by_id.get(explicit_id)
+                if target is None:
+                    problems.append(f'{table["id"]}: table refers to unknown graph "{explicit_id}"')
+                    continue
+                if not node_id and not kind:
+                    problems.append(f'{table["id"]}: table declares graph "{explicit_id}" without node: and kind:')
+                    continue
+                target_roles = target.get("roles") or []
+                if target_roles and not any(role in target_roles for role in table_roles):
+                    problems.append(
+                        f'{table["id"]}: table role(s) [{", ".join(table_roles)}] do not match '
+                        f'graph "{target["id"]}" role(s) [{", ".join(target_roles)}]'
+                    )
+                    continue
+            else:
+                if not node_id and not kind:
+                    continue
+                matches = [
+                    item
+                    for item in graphs
+                    if not (item.get("roles") or [])
+                    or any(role in (item.get("roles") or []) for role in table_roles)
+                ]
+                if not matches:
+                    problems.append(
+                        f'{table["id"]}: table with node/kind has role(s) [{", ".join(table_roles)}] '
+                        "not covered by any graph"
+                    )
+                    continue
+                if len(matches) > 1:
+                    problems.append(
+                        f'{table["id"]}: table matches several graphs '
+                        f'({", ".join(item["id"] for item in matches)}); add explicit graph: <id>'
+                    )
+                    continue
+                target = matches[0]
+            group = group_by_graph[target["id"]]
+            group["tables"].append(table)
+            group["cases"].extend(cases_by_table.get(table["id"], []))
+        case_graph_by_id: dict[str, str] = {}
+        for graph_id, group in group_by_graph.items():
+            for item in group["cases"]:
+                case_graph_by_id[item["id"]] = graph_id
+        for item in graphs:
+            group = group_by_graph[item["id"]]
+            graph_problems, attached = attach_graph_model(
+                item,
+                group["tables"],
+                group["cases"],
+                file_label=item.get("file") or "graph",
+                case_graph_by_id=case_graph_by_id,
+                policy=graph_policy,
+            )
             problems.extend(graph_problems)
-            graph = attached["graph"]
-            executions = attached["executions"]
+            executions.extend(attached["executions"])
 
     if requirements is not None:
         covered = {code for item in cases for code in item["reqs"]}
@@ -461,9 +626,11 @@ def load_text_model_dir(
             if req.get("kind") == "UI" and epic_of(code) not in deferred and code not in covered:
                 problems.append(f"requirement {code} (UI) is not covered by any case in *.model.md")
 
-    model = {"format": "graph" if graph is not None else "text", "tables": tables, "tc": cases}
-    if graph is not None:
-        model["graph"] = graph
+    model: dict[str, Any] = {"format": "graph" if graphs else "text", "tables": tables, "tc": cases}
+    if graphs:
+        model["graphs"] = graphs
+        if len(graphs) == 1:
+            model["graph"] = graphs[0]
         model["executions"] = executions
     return {"model": model, "problems": problems}
 
@@ -471,22 +638,33 @@ def load_text_model_dir(
 class TextModelSource:
     kind = "text"
 
-    def __init__(self, directory: str, generators: set[str] | frozenset[str] | None = None) -> None:
+    def __init__(
+        self,
+        directory: str,
+        generators: set[str] | frozenset[str] | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> None:
         self.directory = directory
         self.generators = generators
+        self.options = options
 
-    def load(self, *, requirements=None, catalog=None, deferred=None, generators=None):
+    def load(self, *, requirements=None, catalog=None, deferred=None, generators=None, options=None):
         return load_text_model_dir(
             self.directory,
             requirements=requirements,
             catalog=catalog,
             deferred=deferred,
             generators=self.generators if self.generators is not None else generators,
+            options=options if options is not None else self.options,
         )
 
 
-def create_text_model_source(directory: str, generators: set[str] | None = None) -> TextModelSource:
-    return TextModelSource(directory, generators=generators)
+def create_text_model_source(
+    directory: str,
+    generators: set[str] | None = None,
+    options: dict[str, Any] | None = None,
+) -> TextModelSource:
+    return TextModelSource(directory, generators=generators, options=options)
 
 
 def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) -> str:
@@ -503,6 +681,10 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
         lines.append(f"node: {table['node']}")
     if table.get("kind"):
         lines.append(f"kind: {table['kind']}")
+    if table.get("route"):
+        lines.append(f"route: {table['route']}")
+    if table.get("graphDeclared"):
+        lines.append(f"graph: {table['graphDeclared']}")
     if table.get("sheet") and table.get("roles") and table["sheet"] != table["roles"][0]:
         lines.append(f"sheet: {table['sheet']}")
     if table.get("roles"):
@@ -527,6 +709,19 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
         req_part = f" [{', '.join(item['reqs'])}]" if item.get("reqs") else ""
         title_part = f": {item['title']}" if item.get("title") else ""
         lines.append(f"## tc{item['num']}{title_part}{req_part}{tag_part}")
+        if item.get("route") and item.get("route") != table.get("route"):
+            lines.append(f"route: {item['route']}")
+        table_roles = table.get("roles") or []
+        if item.get("roles") and list(item["roles"]) != list(table_roles):
+            lines.append(f"role: {', '.join(item['roles'])}")
+        if item.get("states") and item.get("states") != (table.get("states") or []):
+            state_parts = [
+                f"{state['title']} ({state['url']})"
+                if state.get("title") and state["title"] != state["url"]
+                else state["url"]
+                for state in item["states"]
+            ]
+            lines.append(f"path: {' -> '.join(state_parts)}")
         for step in item["steps"]:
             auto_key = auto_actions[action_index]
             action_index += 1

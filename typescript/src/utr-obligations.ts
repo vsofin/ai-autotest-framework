@@ -287,15 +287,19 @@ export function casesCorpusForReq(cases: readonly CaseLike[], code: string): str
                     ]),
                 ];
             }
-            return (c.steps ?? []).flatMap((s) => {
-                const matched = (s.expects ?? []).filter((e) => Array.isArray(e.reqs) && e.reqs.includes(code));
-                if (!matched.length) return [];
-                return [
+            // Scoped expectations prove the requirement: every step text and
+            // data stays as context, only the expectations bound to this code
+            // are included.
+            return [
+                c.title ?? "",
+                ...(c.steps ?? []).flatMap((s) => [
                     s.text ?? "",
                     s.data ?? "",
-                    ...matched.flatMap((e) => [e.text ?? "", e.data ?? ""]),
-                ];
-            });
+                    ...(s.expects ?? [])
+                        .filter((e) => Array.isArray(e.reqs) && e.reqs.includes(code))
+                        .flatMap((e) => [e.text ?? "", e.data ?? ""]),
+                ]),
+            ];
         })
         .join(" | ")
         .toLowerCase();
