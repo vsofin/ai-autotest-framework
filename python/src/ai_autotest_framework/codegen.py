@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .graph import graph_for_table, model_graphs
 from .keys import key_of, slug
 from .page_ast import declared_page_keys, page_file_stem, read_page_module_text
 from .text import same_text
@@ -84,11 +85,13 @@ def render_spec(table: dict[str, Any], cases: list[dict[str, Any]], config: dict
     """Generate the Python pytest spec text for one model table."""
     runtime = config.get("runtime") or {}
     uses_data = any(_case_uses_data_generator(item) for item in cases)
-    static_urls = [
-        state.get("url")
-        for state in (table.get("states") or [])
-        if state.get("url") and not _is_dynamic_url(str(state.get("url")))
-    ]
+
+    def static_urls_of(states: list[dict[str, Any]] | None) -> list[str]:
+        return [
+            str(state.get("url"))
+            for state in (states or [])
+            if state.get("url") and not _is_dynamic_url(str(state.get("url")))
+        ]
     page_fixture_default = str(runtime.get("pageFixture") or "page")
     open_import = runtime.get("openImport")
     if isinstance(open_import, dict) and open_import.get("from") and open_import.get("fn"):
@@ -184,6 +187,7 @@ def render_spec(table: dict[str, Any], cases: list[dict[str, Any]], config: dict
         lines.append("        ],")
         lines.append("    }")
 
+        static_urls = static_urls_of(item.get("states") or table.get("states"))
         if static_urls:
             lines.append(f"    for url in {json.dumps(static_urls, ensure_ascii=False)}:")
             if open_fn:
@@ -348,7 +352,7 @@ def _render_steps_block(steps: list[dict[str, Any]], indent: str) -> list[str]:
 
 
 def _segment_steps(segment: dict[str, Any], case_by_id: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    case = case_by_id.get(segment.get("case_id"), {})
+    case = case_by_id.get(segment.get("caseId"), {})
     return [*segment.get("routeSteps", []), *case.get("steps", [])]
 
 
@@ -377,7 +381,7 @@ def render_graph_spec(
     table_ids: list[str] = []
     for execution in executions:
         for segment in execution.get("segments", []):
-            case = case_by_id.get(segment.get("case_id"), {})
+            case = case_by_id.get(segment.get("caseId"), {})
             table_id = case.get("table")
             if table_id and table_id not in table_ids:
                 table_ids.append(table_id)
@@ -404,7 +408,7 @@ def render_graph_spec(
         imports.append(
             f"from {_module_import(config, table_id)} import actions as table_actions_{idx}, checks as table_checks_{idx}"
         )
-    imports.append(f"from {graph_module} import actions as graph_actions")
+    imports.append(f"from {graph_module} import actions as graph_actions, checks as graph_checks")
     imports.append(f"from {runtime.get('stepImport', 'ai_autotest_framework.runtime')} import run_case, run_chain")
     lines.extend(imports)
     if line_open:
@@ -412,7 +416,7 @@ def render_graph_spec(
     if uses_data:
         lines.append(f"from {runtime.get('dataImport', 'ai_autotest_framework.runtime')} import Data")
     merge_actions = ", ".join(["**graph_actions", *[f"**table_actions_{i}" for i in range(len(table_ids))]])
-    merge_checks = ", ".join([f"**table_checks_{i}" for i in range(len(table_ids))])
+    merge_checks = ", ".join(["**graph_checks", *[f"**table_checks_{i}" for i in range(len(table_ids))]])
     lines.extend(["", f"actions = {{{merge_actions}}}", f"checks = {{{merge_checks}}}", ""])
     if len(marker_names) == 1:
         lines.extend(["pytestmark = pytest.mark." + marker_names[0], ""])
@@ -424,13 +428,29 @@ def render_graph_spec(
     start_url = graph.get("startUrl") or ""
     for execution in executions:
         roles = execution.get("roles") or table.get("roles") or []
-        role_cfg = _resolve_role_config(roles, config)
+        execution_role = execution.get("role") or (roles[0] if roles else "")
+        role_cfg = _resolve_role_config([execution_role] if execution_role else roles, config)
         primary = str(role_cfg.get("fixture", "guest"))
         page_fixture = str(role_cfg.get("pageFixture") or page_fixture_default)
         role_fixtures = [str(item) for item in (role_cfg.get("fixtures") or [])]
+        # Role matrix: every role of the test gets its own fixture.
+        role_matrix_fixtures = [
+            str(_resolve_role_config([role], config).get("fixture", "")) for role in roles
+        ]
+        role_page_fixtures = [
+            str(_resolve_role_config([role], config).get("pageFixture") or page_fixture_default)
+            for role in roles
+        ]
         table_fixtures = [str(item) for item in ((runtime.get("tableFixtures") or {}).get(table["id"]) or [])]
         fixtures: list[str] = []
-        for fixture in [*(runtime.get("baseFixtures") or []), *role_fixtures, *table_fixtures, primary]:
+        for fixture in [
+            *(runtime.get("baseFixtures") or []),
+            *role_fixtures,
+            *table_fixtures,
+            *role_matrix_fixtures,
+            *role_page_fixtures,
+            primary,
+        ]:
             if fixture and fixture not in fixtures:
                 fixtures.append(str(fixture))
         if page_fixture and page_fixture not in fixtures:
@@ -455,15 +475,28 @@ def render_graph_spec(
             # Every segment resolves its steps against its own table Page Object
             # (plus the graph transitions), so two tables of a chain may declare
             # the same key without overriding each other.
-            segment_table = case_by_id.get(segment.get("case_id"), {}).get("table")
+            segment_case = case_by_id.get(segment.get("caseId"), {})
+            segment_table = segment_case.get("table")
             table_index = table_ids.index(segment_table) if segment_table in table_ids else -1
             action_parts = ["**graph_actions"]
-            check_parts: list[str] = []
+            check_parts: list[str] = ["**graph_checks"]
             if table_index >= 0:
                 action_parts.append(f"**table_actions_{table_index}")
                 check_parts.append(f"**table_checks_{table_index}")
+            segment_roles = segment_case.get("roles") or []
+            segment_role = (
+                execution_role
+                if execution_role and execution_role in segment_roles
+                else (segment_roles[0] if segment_roles else execution_role)
+            )
+            segment_page = str(
+                _resolve_role_config([segment_role] if segment_role else roles, config).get("pageFixture")
+                or page_fixture_default
+            )
             lines.append("            {")
-            lines.append(f"                'name': {_escape(segment.get('case_id', ''))},")
+            lines.append(f"                'name': {_escape(segment.get('caseId', ''))},")
+            if segment_page and segment_page != page_fixture:
+                lines.append(f"                'page': {segment_page},")
             lines.append("                'steps': [")
             lines.extend(_render_steps_block(steps, "                    "))
             lines.append("                ],")
@@ -527,13 +560,13 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
     specs_dir.mkdir(parents=True, exist_ok=True)
     pages_dir.mkdir(parents=True, exist_ok=True)
 
-    graph = model.get("graph")
     executions = model.get("executions") or []
     for table in model.get("tables", []):
         cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
         stem = page_file_stem(table["id"])
         spec_path = specs_dir / f"test_{stem}.py"
-        if graph is not None and table.get("node"):
+        graph = graph_for_table(model, table) if table.get("node") else None
+        if graph is not None:
             table_executions = [item for item in executions if item.get("table") == table["id"]]
             spec_text = render_graph_spec(table, table_executions, graph, model.get("tc", []), config)
         else:
@@ -551,7 +584,7 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
             if _append_missing_stubs(page_path, full_text, expected_table_keys(cases), "table"):
                 written.append(str(page_path))
 
-    if graph is not None:
+    for graph in model_graphs(model):
         graph_stem = _graph_page_stem(graph)
         graph_page_path = pages_dir / f"{graph_stem}.py"
         expected_graph = expected_graph_keys(graph)
@@ -570,7 +603,6 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
     pages_dir = Path(config["paths"]["pagesDir"])
     expected_specs: set[str] = set()
 
-    graph = model.get("graph")
     executions = model.get("executions") or []
     for table in model.get("tables", []):
         cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
@@ -578,7 +610,8 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
         spec_name = f"test_{stem}.py"
         expected_specs.add(spec_name)
         spec_path = specs_dir / spec_name
-        if graph is not None and table.get("node"):
+        graph = graph_for_table(model, table) if table.get("node") else None
+        if graph is not None:
             table_executions = [item for item in executions if item.get("table") == table["id"]]
             expected_spec = render_graph_spec(table, table_executions, graph, model.get("tc", []), config)
         else:
@@ -607,7 +640,7 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
             if key not in expected["checks"]:
                 drift.append(f'{stem}.py: extra check("{key}")')
 
-    if graph is not None:
+    for graph in model_graphs(model):
         graph_stem = _graph_page_stem(graph)
         graph_page_path = pages_dir / f"{graph_stem}.py"
         expected_graph = expected_graph_keys(graph)

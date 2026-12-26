@@ -8,10 +8,11 @@
 import { existsSync, readFileSync } from "node:fs";
 
 import { checkRatchet, readBaseline } from "./baseline.js";
+import { modelOptions } from "./config.js";
 import { evaluateTestIdPolicy, readTestIdPolicy, type TestIdGateResult } from "./testid-gate.js";
 import { keyOf } from "./keys.js";
 import { verifyGeneratedFiles } from "./codegen.js";
-import { graphPageId, routeKeysByCase } from "./graph.js";
+import { caseStates, graphPageForCase, graphPageId, modelGraphs, routeKeysByCase } from "./graph.js";
 import { analyzePageObject, extractUsedTestIds, readPageModuleText, type PageAnalysis } from "./page-ast.js";
 import {
     checkRetiredCodes,
@@ -216,6 +217,7 @@ export function runCoreCheck(
         catalog,
         deferred,
         generators: config.dataGenerators ? new Set(config.dataGenerators) : undefined,
+        options: modelOptions(config),
     });
     problems.push(...loaded.problems);
     const model = loaded.model;
@@ -229,9 +231,9 @@ export function runCoreCheck(
     for (const table of model.tables) {
         pages.set(table.id, analyzePageObject(readPageModuleText(config.paths.pagesDir, table.id)));
     }
-    const graphId = model.graph ? graphPageId(model.graph) : null;
-    if (graphId) {
-        pages.set(graphId, analyzePageObject(readPageModuleText(config.paths.pagesDir, graphId)));
+    for (const graph of modelGraphs(model)) {
+        const graphStem = graphPageId(graph);
+        pages.set(graphStem, analyzePageObject(readPageModuleText(config.paths.pagesDir, graphStem)));
     }
     const routeKeys = routeKeysByCase(model);
 
@@ -244,7 +246,6 @@ export function runCoreCheck(
         }
     }
 
-    const tablesById = new Map(model.tables.map((t) => [t.id, t]));
     const allKeyword = (config.roleRules?.allKeyword ?? "all").toLowerCase();
     const nonUiRoles = new Set((config.roleRules?.nonUiRoles ?? []).map((r) => r.toLowerCase()));
 
@@ -323,23 +324,26 @@ export function runCoreCheck(
             // Route steps of a state graph run through the graph Page Object.
             const route = routeKeys.get(tc.id);
             if (route) {
-                const graphPage = graphId ? pages.get(graphId) : undefined;
+                const ref = graphPageForCase(model, tc.id);
+                const pageId = route.pageId ?? ref.pageId;
+                const graphPage = pageId ? pages.get(pageId) : undefined;
+                const label = pageId ?? route.graph ?? ref.graphId;
                 for (const actionKey of route.actions) {
                     const info = graphPage?.actions.get(actionKey);
                     if (!info || info.status !== "implemented") {
                         caseOk = false;
-                        seen.add(`${code}: graph Page Object action is not implemented (${graphId}:${actionKey})`);
+                        seen.add(`${code}: graph Page Object action is not implemented (${label}:${actionKey})`);
                     }
                 }
                 for (const checkKey of route.checks) {
                     const info = graphPage?.checks.get(checkKey);
                     if (!info || info.status === "stub") {
                         caseOk = false;
-                        seen.add(`${code}: graph Page Object check is not implemented (${graphId}:${checkKey})`);
+                        seen.add(`${code}: graph Page Object check is not implemented (${label}:${checkKey})`);
                     } else if (info.status === "weak") {
                         caseOk = false;
                         weakChecks += 1;
-                        seen.add(`${code}: weak check without a real expect (${graphId}:${checkKey})`);
+                        seen.add(`${code}: weak check without a real expect (${label}:${checkKey})`);
                     }
                 }
             }
@@ -380,9 +384,7 @@ export function runCoreCheck(
             .filter((s) => s.startsWith("/"));
         if (reqScreens.length) {
             const caseUrls = new Set(
-                cases.flatMap((tc) =>
-                    (tablesById.get(tc.table)?.states ?? []).map((st) => normalizeRoute(st.url)),
-                ),
+                cases.flatMap((tc) => caseStates(model, tc.id).map((st) => normalizeRoute(st.url))),
             );
             const screenOk = reqScreens.some((s) => {
                 if (s.includes(":param")) {

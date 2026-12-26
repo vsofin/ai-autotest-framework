@@ -7,6 +7,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { modelOptions } from "./config.js";
 import { keyOf } from "./keys.js";
 import { readPageModuleText } from "./page-ast.js";
 import {
@@ -141,12 +142,14 @@ export function loadModel(
                   catalog,
                   deferred,
                   generators: config.dataGenerators ? new Set(config.dataGenerators) : undefined,
+                  options: modelOptions(config),
               })
             : config.modelSource.load({
                   requirements,
                   catalog,
                   deferred,
                   generators: config.dataGenerators ? new Set(config.dataGenerators) : undefined,
+                  options: modelOptions(config),
               });
 
     // Stable order of tables (by sheet → id) and cases (by table → num).
@@ -175,6 +178,7 @@ export function loadModel(
         tables,
         tc,
         ...(base.graph ? { graph: base.graph } : {}),
+        ...(base.graphs ? { graphs: base.graphs } : {}),
         ...(base.executions ? { executions: base.executions } : {}),
     };
     const coverage = computeCoverage(tc, requirements, deferred);
@@ -240,6 +244,25 @@ export function diffModels(before: TestModel | null, after: TestModel) {
             changed: [] as Array<{ case: string; step: string; id: string; before: any; after: any }>,
         },
         requirements: { added: [] as string[], removed: [] as string[] },
+        graphs: {
+            added: [] as string[],
+            removed: [] as string[],
+            nodes: {
+                added: [] as Array<{ graph: string; id: string }>,
+                removed: [] as Array<{ graph: string; id: string }>,
+                changed: [] as Array<{ graph: string; id: string; changes: string[] }>,
+            },
+            edges: {
+                added: [] as Array<{ graph: string; id: string }>,
+                removed: [] as Array<{ graph: string; id: string }>,
+                changed: [] as Array<{ graph: string; id: string; changes: string[] }>,
+            },
+        },
+        executions: {
+            added: [] as string[],
+            removed: [] as string[],
+            changed: [] as Array<{ id: string; changes: string[] }>,
+        },
     };
 
     const beforeTables = new Map((before?.tables ?? []).map((t) => [t.id, t]));
@@ -301,6 +324,71 @@ export function diffModels(before: TestModel | null, after: TestModel) {
     const afterReqs = new Set((after?.tc ?? []).flatMap((c) => c.reqs));
     for (const code of afterReqs) if (!beforeReqs.has(code)) result.requirements.added.push(code);
     for (const code of beforeReqs) if (!afterReqs.has(code)) result.requirements.removed.push(code);
+
+    // Graphs: nodes, edges and their steps.
+    const graphsOf = (model?: TestModel | null) => model?.graphs ?? (model?.graph ? [model.graph] : []);
+    const beforeGraphs = new Map(graphsOf(before).map((graph) => [graph.id, graph]));
+    const afterGraphs = new Map(graphsOf(after).map((graph) => [graph.id, graph]));
+    for (const id of afterGraphs.keys()) if (!beforeGraphs.has(id)) result.graphs.added.push(id);
+    for (const id of beforeGraphs.keys()) if (!afterGraphs.has(id)) result.graphs.removed.push(id);
+    const stepSignature = (steps: ModelStep[] | undefined) =>
+        JSON.stringify(
+            (steps ?? []).map((step) => ({
+                text: step.text,
+                id: step.id ?? null,
+                data: step.data ?? null,
+                expects: (step.expects ?? []).map((exp) => ({
+                    text: exp.text,
+                    id: exp.id ?? null,
+                    data: exp.data ?? null,
+                })),
+            })),
+        );
+    for (const [graphId, graph] of afterGraphs) {
+        const previous = beforeGraphs.get(graphId);
+        if (!previous) continue;
+        const beforeNodes = new Map(previous.nodes.map((node) => [node.id, node]));
+        const afterNodes = new Map(graph.nodes.map((node) => [node.id, node]));
+        for (const id of afterNodes.keys()) if (!beforeNodes.has(id)) result.graphs.nodes.added.push({ graph: graphId, id });
+        for (const id of beforeNodes.keys()) if (!afterNodes.has(id)) result.graphs.nodes.removed.push({ graph: graphId, id });
+        for (const [id, node] of afterNodes) {
+            const old = beforeNodes.get(id);
+            if (!old) continue;
+            const changes: string[] = [];
+            for (const field of ["title", "url", "menu", "start", "afterAuth", "allowSingleKind", "allowStartTables"] as const) {
+                if ((old[field] ?? "") !== (node[field] ?? "")) changes.push(field);
+            }
+            if (changes.length) result.graphs.nodes.changed.push({ graph: graphId, id, changes });
+        }
+        const beforeEdges = new Map(previous.edges.map((edge) => [edge.id, edge]));
+        const afterEdges = new Map(graph.edges.map((edge) => [edge.id, edge]));
+        for (const id of afterEdges.keys()) if (!beforeEdges.has(id)) result.graphs.edges.added.push({ graph: graphId, id });
+        for (const id of beforeEdges.keys()) if (!afterEdges.has(id)) result.graphs.edges.removed.push({ graph: graphId, id });
+        for (const [id, edge] of afterEdges) {
+            const old = beforeEdges.get(id);
+            if (!old) continue;
+            const changes: string[] = [];
+            if (old.source !== edge.source || old.target !== edge.target) changes.push("endpoints");
+            if (stepSignature(old.steps) !== stepSignature(edge.steps)) changes.push("steps");
+            if (changes.length) result.graphs.edges.changed.push({ graph: graphId, id, changes });
+        }
+    }
+
+    // Executions: chains, route steps, roles.
+    const beforeExecutions = new Map((before?.executions ?? []).map((item) => [item.id, item]));
+    const afterExecutions = new Map((after.executions ?? []).map((item) => [item.id, item]));
+    for (const id of afterExecutions.keys()) if (!beforeExecutions.has(id)) result.executions.added.push(id);
+    for (const id of beforeExecutions.keys()) if (!afterExecutions.has(id)) result.executions.removed.push(id);
+    for (const [id, execution] of afterExecutions) {
+        const old = beforeExecutions.get(id);
+        if (!old) continue;
+        const changes: string[] = [];
+        if (JSON.stringify(old.path ?? []) !== JSON.stringify(execution.path ?? [])) changes.push("path");
+        if ((old.role ?? "") !== (execution.role ?? "")) changes.push("role");
+        if (JSON.stringify(old.caseIds ?? []) !== JSON.stringify(execution.caseIds ?? [])) changes.push("cases");
+        if ((old.links ?? 0) !== (execution.links ?? 0)) changes.push("links");
+        if (changes.length) result.executions.changed.push({ id, changes });
+    }
     return result;
 }
 
@@ -339,6 +427,17 @@ export function formatDiff(diff: ReturnType<typeof diffModels>): string {
     }
     list("+ requirements", diff.requirements.added.map((code) => `+ ${code}`));
     list("− requirements", diff.requirements.removed.map((code) => `− ${code}`));
+    list("+ graphs", diff.graphs.added.map((id) => `+ ${id}`));
+    list("− graphs", diff.graphs.removed.map((id) => `− ${id}`));
+    for (const item of diff.graphs.nodes.added) lines.push(`+ node ${item.graph}/${item.id}`);
+    for (const item of diff.graphs.nodes.removed) lines.push(`− node ${item.graph}/${item.id}`);
+    for (const item of diff.graphs.nodes.changed) lines.push(`~ node ${item.graph}/${item.id}: ${item.changes.join(", ")}`);
+    for (const item of diff.graphs.edges.added) lines.push(`+ edge ${item.graph}/${item.id}`);
+    for (const item of diff.graphs.edges.removed) lines.push(`− edge ${item.graph}/${item.id}`);
+    for (const item of diff.graphs.edges.changed) lines.push(`~ edge ${item.graph}/${item.id}: ${item.changes.join(", ")}`);
+    for (const item of diff.executions.added) lines.push(`+ execution ${item}`);
+    for (const item of diff.executions.removed) lines.push(`− execution ${item}`);
+    for (const item of diff.executions.changed) lines.push(`~ execution ${item.id}: ${item.changes.join(", ")}`);
     return lines.length ? lines.join("\n") : "No changes.";
 }
 

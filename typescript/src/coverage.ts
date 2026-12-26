@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { checkRatchet, readBaseline, updateBaseline } from "./baseline.js";
-import { graphPageId, routeKeysByCase } from "./graph.js";
+import { graphPageForCase, graphPageId, modelGraphs, routeKeysByCase } from "./graph.js";
 import { keyOf } from "./keys.js";
 import { epicOf, readDeferred, readEpicCatalog, readRequirements } from "./requirements.js";
 import { readAllureResults } from "./results.js";
@@ -70,13 +70,16 @@ export function implementedKeys(text: string): PageKeys {
 export function readPages(
     pagesDir: string,
     tables: readonly { id: string }[],
-    graphId: string | null = null,
+    graphIds: string | readonly string[] | null = null,
 ): Map<string, PageKeys> {
     const pages = new Map<string, PageKeys>();
     for (const table of tables) {
         pages.set(table.id, implementedKeys(readPageText(pagesDir, table.id)));
     }
-    if (graphId) pages.set(graphId, implementedKeys(readPageText(pagesDir, graphId)));
+    const ids = graphIds == null ? [] : typeof graphIds === "string" ? [graphIds] : graphIds;
+    for (const graphId of ids) {
+        if (graphId) pages.set(graphId, implementedKeys(readPageText(pagesDir, graphId)));
+    }
     return pages;
 }
 
@@ -108,14 +111,19 @@ export function analyze({ requirements, model, pages, statuses, deferred = null 
     }
     const isDeferred = (code: string) => Boolean(deferred?.has(epicOf(code)));
 
-    // Route steps of a state graph run through the graph Page Object, so a case
-    // is automated only when its table functions and its route functions exist.
+    // Route steps of a state graph run through the graph Page Object of the
+    // table's graph, so a case is automated only when its table functions and
+    // its own graph route functions exist.
     const routeKeys = routeKeysByCase(model);
-    const graphPage = model?.graph ? pages.get(graphPageId(model.graph)) : undefined;
+    const graphPageFor = (item: any): PageKeys | undefined => {
+        const ref = graphPageForCase(model, item.id);
+        return ref.pageId ? pages.get(ref.pageId) : undefined;
+    };
     const isCaseAutomated = (item: any): boolean => {
         if (!isAutomated(item, pages.get(item.table))) return false;
         const route = routeKeys.get(item.id);
         if (!route) return true;
+        const graphPage = graphPageFor(item);
         if (!graphPage) return false;
         for (const key of route.actions) if (!graphPage.action.has(key)) return false;
         for (const key of route.checks) if (!graphPage.check.has(key)) return false;
@@ -263,7 +271,11 @@ export function collect(config: ProjectConfig, { withAllure = true }: { withAllu
     const requirements = readRequirements(config.paths.requirementsDir, { catalog });
     const model = readModelJson(config.paths.modelJson as string);
     if (!model) return null;
-    const pages = readPages(config.paths.pagesDir, model.tables, model.graph ? graphPageId(model.graph) : null);
+    const pages = readPages(
+        config.paths.pagesDir,
+        model.tables,
+        modelGraphs(model).map((graph) => graphPageId(graph)),
+    );
     const deferred = readDeferred(config.paths.deferred);
     const allure = withAllure ? readAllureResults(config.paths.allureDir as string) : null;
     const report = analyze({ requirements, model, pages, statuses: allure, deferred });

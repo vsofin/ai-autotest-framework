@@ -154,9 +154,16 @@ def run_chain(
     for segment in data.get("segments", []):
         name = segment.get("name") or "segment"
         # A segment may carry its own Page Object maps, so two tables of a chain
-        # can declare the same key without overriding each other.
+        # can declare the same key without overriding each other. A segment of
+        # another role may also override its page and context.
         segment_actions = segment.get("actions") or actions
         segment_checks = segment.get("checks") or checks
+        segment_values = dict(context.__dict__)
+        if isinstance(segment.get("context"), dict):
+            segment_values.update(segment["context"])
+        if "page" in segment:
+            segment_values["page"] = segment.get("page")
+        segment_context = PageContext(**segment_values)
         wrapper = subtests.test(msg=name) if subtests is not None else nullcontext()
         with wrapper:
             for step in segment.get("steps", []):
@@ -165,14 +172,14 @@ def run_chain(
                 if action is None:
                     raise NotImplementedStep(f"not implemented: {key}")
                 with case_step(step.get("text") or key):
-                    action(context, step.get("data"))
+                    action(segment_context, step.get("data"))
                 for expectation in step.get("expects", []):
                     check_key = expectation.get("id") or slug(expectation.get("text", ""))
                     check = segment_checks.get(check_key)
                     if check is None:
                         raise NotImplementedStep(f"not implemented: {check_key}")
                     with case_step(expectation.get("text") or check_key):
-                        check(context, expectation.get("data"))
+                        check(segment_context, expectation.get("data"))
 
 
 __all__ = [

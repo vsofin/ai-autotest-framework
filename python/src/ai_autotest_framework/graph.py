@@ -15,6 +15,7 @@ from collections import deque
 from copy import deepcopy
 from typing import Any
 
+from .data import GENERATORS
 from .keys import key_of, resolve_keys, slug
 from .page_ast import page_file_stem
 from .text_model import (
@@ -26,18 +27,40 @@ from .text_model import (
 GRAPH_ID_RE = re.compile(r"^[a-z0-9]+([._-][a-z0-9]+)*$")
 MAX_LINKS = 2
 TABLE_KINDS = ("positive", "negative")
+DEFAULT_MENU_STEP_TEXT = "открыть в главном меню раздел {label}"
+DEFAULT_MENU_STEP_ID = "open-menu-{node}"
 
 
-def parse_graph_file(source: str, file_label: str) -> dict[str, Any]:
+def _apply_template(template: str, values: dict[str, str]) -> str:
+    return re.sub(r"\{(\w+)\}", lambda match: values.get(match.group(1), match.group(0)), template)
+
+
+def _policy_value(policy: dict[str, Any], camel: str, snake: str, default: Any) -> Any:
+    if camel in policy:
+        return policy[camel]
+    if snake in policy:
+        return policy[snake]
+    return default
+
+
+def parse_graph_file(
+    source: str,
+    file_label: str,
+    *,
+    generators: set[str] | frozenset[str] | None = None,
+) -> dict[str, Any]:
     """Parse one `*.graph.md` file."""
+    generators = generators if generators is not None else GENERATORS
     problems: list[str] = []
     graph_id = ""
     start = ""
     after_auth = ""
+    roles: list[str] = []
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     current_node: dict[str, Any] | None = None
     current_edge: dict[str, Any] | None = None
+    current_edge_step: dict[str, Any] | None = None
 
     def bool_value(raw: str) -> bool:
         return str(raw).strip().lower() in ("1", "true", "yes", "on")
@@ -68,15 +91,28 @@ def parse_graph_file(source: str, file_label: str) -> dict[str, Any]:
             if kind == "node":
                 if not GRAPH_ID_RE.match(item_id):
                     problems.append(f'{where}: invalid node id "{item_id}"')
-                current_node = {"id": item_id, "title": item_id, "url": "", "menu": "", "menuSource": None, "start": False, "afterAuth": False, "line": line_num}
+                current_node = {
+                    "id": item_id,
+                    "title": item_id,
+                    "url": "",
+                    "menu": "",
+                    "menuSource": None,
+                    "start": False,
+                    "afterAuth": False,
+                    "allowSingleKind": False,
+                    "allowStartTables": False,
+                    "line": line_num,
+                }
                 nodes.append(current_node)
                 current_edge = None
+                current_edge_step = None
             else:
                 if not GRAPH_ID_RE.match(item_id):
                     problems.append(f'{where}: invalid edge id "{item_id}"')
                 current_edge = {"id": item_id, "source": "", "target": "", "steps": [], "line": line_num}
                 edges.append(current_edge)
                 current_node = None
+                current_edge_step = None
             continue
         if current_node is not None:
             meta = re.match(r"^([a-z][a-z-]*):\s*(.*)$", trimmed, re.IGNORECASE)
@@ -90,12 +126,16 @@ def parse_graph_file(source: str, file_label: str) -> dict[str, Any]:
                 current_node["url"] = value
             elif key == "menu":
                 current_node["menu"] = value
-            elif key in ("menu-source", "menuSource"):
+            elif key in ("menu-source", "menusource"):
                 current_node["menuSource"] = bool_value(value)
             elif key == "start":
                 current_node["start"] = bool_value(value)
-            elif key in ("after-auth", "afterAuth"):
+            elif key in ("after-auth", "afterauth"):
                 current_node["afterAuth"] = bool_value(value)
+            elif key in ("allow-single-kind", "allowsinglekind"):
+                current_node["allowSingleKind"] = bool_value(value)
+            elif key in ("allow-start-tables", "allowstarttables"):
+                current_node["allowStartTables"] = bool_value(value)
             else:
                 problems.append(f'{where}: unknown node field "{key}"')
             continue
@@ -106,8 +146,21 @@ def parse_graph_file(source: str, file_label: str) -> dict[str, Any]:
                 if not text:
                     problems.append(f"{where}: empty edge step text")
                     continue
-                data = _parse_data_token(raw_data, where, problems) if raw_data is not None else None
-                current_edge["steps"].append({"text": text, "override": explicit_id, "data": data, "line": line_num, "expects": []})
+                data = _parse_data_token(raw_data, where, problems, generators) if raw_data is not None else None
+                current_edge_step = {"text": text, "override": explicit_id, "data": data, "line": line_num, "expects": []}
+                current_edge["steps"].append(current_edge_step)
+                continue
+            if trimmed.startswith("=> "):
+                if current_edge_step is None:
+                    problems.append(f'{where}: expectation "=>" without a preceding "-" step')
+                    continue
+                before_data, raw_data = _split_data_suffix(trimmed[3:])
+                text, explicit_id = _split_explicit_id(before_data)
+                if not text:
+                    problems.append(f"{where}: empty edge expectation text")
+                    continue
+                data = _parse_data_token(raw_data, where, problems, generators) if raw_data is not None else None
+                current_edge_step["expects"].append({"text": text, "override": explicit_id, "data": data})
                 continue
             meta = re.match(r"^([a-z][a-z-]*):\s*(.*)$", trimmed, re.IGNORECASE)
             if meta:
@@ -126,8 +179,12 @@ def parse_graph_file(source: str, file_label: str) -> dict[str, Any]:
             key, value = meta.group(1).lower(), meta.group(2).strip()
             if key == "start":
                 start = value
-            elif key in ("after-auth", "afterAuth"):
+            elif key in ("after-auth", "afterauth"):
                 after_auth = value
+            elif key in ("role", "roles"):
+                roles = list(dict.fromkeys(role.strip().lower() for role in value.split(",") if role.strip()))
+                if not roles:
+                    problems.append(f"{where}: graph role is empty")
             else:
                 problems.append(f'{where}: unknown graph field "{key}"')
             continue
@@ -188,7 +245,15 @@ def parse_graph_file(source: str, file_label: str) -> dict[str, Any]:
         seen_edges.add(edge["id"])
 
     return {
-        "graph": {"id": graph_id, "start": start, "afterAuth": after_auth, "nodes": nodes, "edges": edges, "file": file_label},
+        "graph": {
+            "id": graph_id,
+            "start": start,
+            "afterAuth": after_auth,
+            "roles": roles,
+            "nodes": nodes,
+            "edges": edges,
+            "file": file_label,
+        },
         "problems": problems,
     }
 
@@ -244,8 +309,17 @@ def attach_graph_model(
     cases: list[dict[str, Any]],
     *,
     file_label: str = "graph",
+    case_graph_by_id: dict[str, str] | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Validate and attach graph metadata, routes and generated executions to a model."""
+    policy = policy or {}
+    require_kind_pairs = _policy_value(policy, "requireKindPairs", "require_kind_pairs", True) is not False
+    allow_start_tables = bool(_policy_value(policy, "allowStartTables", "allow_start_tables", False))
+    max_links = _policy_value(policy, "maxLinks", "max_links", MAX_LINKS)
+    menu_step = _policy_value(policy, "menuStep", "menu_step", {}) or {}
+    menu_step_text = str(menu_step.get("text") or "").strip() or DEFAULT_MENU_STEP_TEXT
+    menu_step_id = str(menu_step.get("id") or "").strip() or DEFAULT_MENU_STEP_ID
     problems: list[str] = []
     nodes = graph.get("nodes", [])
     node_by_id = {node["id"]: node for node in nodes}
@@ -269,6 +343,8 @@ def attach_graph_model(
         node_id = table.get("node")
         kind = str(table.get("kind") or "").lower()
         if not node_id and not kind:
+            if table.get("route"):
+                problems.append(f'{file_label}: table "{table["id"]}" has route without node: and kind:')
             # Legacy table outside the state graph; kept for gradual migration.
             continue
         if not node_id:
@@ -283,17 +359,33 @@ def attach_graph_model(
             table["kind"] = kind
         node = node_by_id[node_id]
         table["node"] = node_id
+        table["graph"] = graph.get("id")
+        route_id = table.get("route")
+        if route_id and route_id not in node_by_id:
+            problems.append(f'{file_label}: table "{table["id"]}" route refers to unknown node "{route_id}"')
         table["states"] = [{"title": node.get("title") or node_id, "url": node.get("url") or ""}]
         table["path"] = [node.get("title") or node_id]
         tables_by_node[node_id].append(table)
         graph_tables.append(table)
 
-    if start and tables_by_node.get(start):
+    if (
+        start
+        and tables_by_node.get(start)
+        and not node_by_id.get(start, {}).get("allowStartTables")
+        and not allow_start_tables
+    ):
         problems.append(f'{file_label}: start node "{start}" must have no decision tables')
     for node_id, node_tables in tables_by_node.items():
-        if not node_tables:
+        if not node_tables or not require_kind_pairs:
             continue
         kinds = {table.get("kind") for table in node_tables}
+        node = node_by_id.get(node_id)
+        if node and node.get("allowSingleKind"):
+            if "positive" not in kinds and "negative" not in kinds:
+                problems.append(
+                    f'{file_label}: node "{node_id}" must have at least one positive or negative decision table'
+                )
+            continue
         if "positive" not in kinds or "negative" not in kinds:
             problems.append(
                 f'{file_label}: node "{node_id}" must have at least one positive and one negative decision table'
@@ -321,8 +413,8 @@ def attach_graph_model(
                     "target": target["id"],
                     "steps": [
                         {
-                            "text": f"открыть в главном меню раздел {label}",
-                            "override": f"open-menu-{target['id']}",
+                            "text": _apply_template(menu_step_text, {"label": label, "node": target["id"]}),
+                            "id": _apply_template(menu_step_id, {"label": label, "node": target["id"]}),
                             "data": None,
                             "expects": [],
                         }
@@ -335,7 +427,9 @@ def attach_graph_model(
     all_edges = [*explicit_edges, *auto_edges]
     # Resolve action keys for all edge steps in deterministic order.
     flat_steps = [step for edge in all_edges for step in edge.get("steps", [])]
-    keys, key_problems = resolve_keys([{"text": step.get("text"), "override": step.get("override")} for step in flat_steps])
+    keys, key_problems = resolve_keys(
+        [{"text": step.get("text"), "override": step.get("override") or step.get("id")} for step in flat_steps]
+    )
     for problem in key_problems:
         problems.append(f"{file_label}: {problem}")
     cursor = 0
@@ -343,6 +437,34 @@ def attach_graph_model(
         for step in edge.get("steps", []):
             step["id"] = keys[cursor]
             cursor += 1
+    # Expectations on edge steps: the same key rules as table expectations.
+    flat_expects = [exp for edge in all_edges for step in edge.get("steps", []) for exp in step.get("expects", [])]
+    check_keys, check_problems = resolve_keys(
+        [{"text": exp.get("text"), "override": exp.get("override") or exp.get("id")} for exp in flat_expects]
+    )
+    for problem in check_problems:
+        problems.append(f"{file_label}: {problem}")
+    for exp, key in zip(flat_expects, check_keys):
+        exp["id"] = key
+    # Drop parser-internal fields so the serialized graph matches the TS port.
+    for edge in all_edges:
+        normalized_steps = []
+        for step in edge.get("steps", []):
+            normalized_expects = []
+            for exp in step.get("expects", []):
+                item = {"text": exp.get("text", ""), "id": exp.get("id")}
+                if exp.get("data") is not None:
+                    item["data"] = exp.get("data")
+                normalized_expects.append(item)
+            normalized_steps.append(
+                {
+                    "text": step.get("text", ""),
+                    "id": step.get("id"),
+                    "data": step.get("data"),
+                    "expects": normalized_expects,
+                }
+            )
+        edge["steps"] = normalized_steps
     graph["edges"] = all_edges
     graph["nodes"] = nodes
     graph["start"] = start
@@ -354,15 +476,42 @@ def attach_graph_model(
             problems.append(f'{file_label}: edge "{edge["id"]}" refers to an unknown node')
 
     # Shortest route from start to every node.
+    cases_by_table: dict[str, list[dict[str, Any]]] = {}
+    for item in cases:
+        cases_by_table.setdefault(item["table"], []).append(item)
     routes: dict[str, list[dict[str, Any]]] = {}
     for node in nodes:
         route = _shortest_route(nodes, all_edges, start, node["id"])
         if route is None:
-            if tables_by_node.get(node["id"]):
+            def has_direct_case(table: dict[str, Any]) -> bool:
+                if table.get("route"):
+                    return False
+                table_cases = cases_by_table.get(table["id"], [])
+                return not table_cases or any(not item.get("route") for item in table_cases)
+
+            if any(has_direct_case(table) for table in tables_by_node.get(node["id"], [])):
                 problems.append(f'{file_label}: node "{node["id"]}" is unreachable from start node "{start}"')
             routes[node["id"]] = []
         else:
             routes[node["id"]] = route
+    for table in graph_tables:
+        route_target = table.get("route") or table.get("node")
+        if route_target and _shortest_route(nodes, all_edges, start, route_target) is None:
+            problems.append(
+                f'{file_label}: table "{table["id"]}" cannot reach route node "{route_target}" '
+                f'from start node "{start}"'
+            )
+    for item in cases:
+        route_target = item.get("route")
+        if not route_target:
+            continue
+        if route_target not in node_by_id:
+            problems.append(f'{file_label}: case "{item["id"]}" route refers to unknown node "{route_target}"')
+        elif _shortest_route(nodes, all_edges, start, route_target) is None:
+            problems.append(
+                f'{file_label}: case "{item["id"]}" cannot reach route node "{route_target}" '
+                f'from start node "{start}"'
+            )
 
     # Case index and link validation.
     case_by_id = {case["id"]: case for case in cases}
@@ -383,7 +532,14 @@ def attach_graph_model(
             for case_id in target_cases:
                 target_case = case_by_id.get(case_id)
                 if target_case is None:
-                    problems.append(f'{file_label}: case "{case["id"]}" links to unknown case "{case_id}"')
+                    owner_graph = (case_graph_by_id or {}).get(case_id)
+                    if owner_graph and owner_graph != graph.get("id"):
+                        problems.append(
+                            f'{file_label}: case "{case["id"]}" links to case "{case_id}" of graph "{owner_graph}"; '
+                            "links cannot cross graphs"
+                        )
+                    else:
+                        problems.append(f'{file_label}: case "{case["id"]}" links to unknown case "{case_id}"')
                     continue
                 if case_node.get(case_id) != target_node:
                     problems.append(
@@ -393,12 +549,23 @@ def attach_graph_model(
                 resolved.append(case_id)
             link["cases"] = resolved
             link["_valid"] = bool(resolved)
-            # Link route must exist from this case's node to the target node.
-            if _shortest_route(nodes, all_edges, case_node.get(case["id"], ""), target_node) is None:
+            if not resolved:
+                continue
+            # Link route must exist from this case's node to the route node of
+            # every target table (the target node itself for dynamic screens).
+            reachable = False
+            for case_id in resolved:
+                target_case = case_by_id[case_id]
+                target_table = tables_by_id.get(target_case.get("table", ""), {})
+                route_target = target_case.get("route") or target_table.get("route") or target_node
+                if _shortest_route(nodes, all_edges, case_node.get(case["id"], ""), route_target) is not None:
+                    reachable = True
+                    continue
                 problems.append(
-                    f'{file_label}: case "{case["id"]}" cannot reach link target node "{target_node}" from '
-                    f'"{case_node.get(case["id"], "")}"'
+                    f'{file_label}: case "{case["id"]}" cannot reach route node "{route_target}" '
+                    f'of link target node "{target_node}" from "{case_node.get(case["id"], "")}"'
                 )
+            if not reachable:
                 link["_valid"] = False
 
     # Expand every branch into one or more concrete e2e executions.
@@ -407,14 +574,24 @@ def attach_graph_model(
     def case_steps(case_id: str) -> list[dict[str, Any]]:
         return deepcopy(case_by_id[case_id].get("steps", []))
 
-    def route_steps_between(source: str, target: str) -> list[dict[str, Any]] | None:
+    def route_between(source: str, target: str) -> tuple[list[dict[str, Any]], list[str]] | None:
         route = _shortest_route(nodes, all_edges, source, target)
         if route is None:
             return None
-        return [step for edge in route for step in _route_steps(edge)]
+        return (
+            [step for edge in route for step in _route_steps(edge)],
+            [source, *[edge["target"] for edge in route]],
+        )
 
-    def make_execution(source_table_id: str, source_case_id: str, segments: list[dict[str, Any]], used_links: int) -> None:
-        chain_cases = [case_by_id[item["case_id"]] for item in segments]
+    def make_execution(
+        source_table_id: str,
+        source_case_id: str,
+        segments: list[dict[str, Any]],
+        used_links: int,
+        role: str,
+    ) -> None:
+        chain_cases = [case_by_id[item["caseId"]] for item in segments]
+        multi_role = len(case_by_id[source_case_id].get("roles", [])) > 1
         reqs: list[str] = []
         tags: list[str] = []
         epics: list[str] = []
@@ -436,11 +613,17 @@ def attach_graph_model(
             for value in item.get("roles", []):
                 if value not in roles:
                     roles.append(value)
-        chain_names = [item["case_id"] for item in segments]
+        chain_names = [item["caseId"] for item in segments]
         suffix = ""
         if len(chain_names) > 1:
             suffix = "__then_" + "_".join(slug(name) for name in chain_names[1:])
-        base_name = f"test_{slug(source_case_id.replace('.', '_'))}{('_' + slug(chain_cases[0].get('title', ''))).rstrip('_')}{('_' + suffix).rstrip('_')}"
+        role_suffix = f"_for_{slug(role)}" if multi_role and role else ""
+        base_name = (
+            f"test_{slug(source_case_id.replace('.', '_'))}"
+            f"{('_' + slug(chain_cases[0].get('title', ''))).rstrip('_')}"
+            f"{('_' + suffix).rstrip('_')}"
+            f"{role_suffix}"
+        )
         # Deterministic, collision-safe test name.
         existing = {execution["name"] for execution in executions}
         name = re.sub(r"[^A-Za-z0-9_]", "_", base_name)
@@ -455,14 +638,25 @@ def attach_graph_model(
         title = source_case.get("title", "")
         if len(chain_names) > 1:
             title = f"{title} → " + " → ".join(case_by_id[cid].get("title", cid) for cid in chain_names[1:])
-        execution_id = " → ".join(chain_names)
-        node_sequence = [item["node"] for item in segments]
+        execution_role = role or (roles[0] if roles else "user")
+        execution_id = " → ".join(chain_names) + (f" [{role}]" if multi_role and role else "")
+        visited_node_ids: list[str] = []
+        for segment in segments:
+            trail = segment.get("routeNodes") or [segment["node"]]
+            for node_id in trail:
+                if not node_id:
+                    continue
+                if not visited_node_ids or visited_node_ids[-1] != node_id:
+                    visited_node_ids.append(node_id)
+            if not visited_node_ids or visited_node_ids[-1] != segment["node"]:
+                visited_node_ids.append(segment["node"])
         executions.append(
             {
                 "id": execution_id,
                 "name": candidate,
                 "table": source_table_id,
                 "sourceCase": source_case_id,
+                "role": execution_role,
                 "caseIds": chain_names,
                 "segments": segments,
                 "title": title,
@@ -472,8 +666,14 @@ def attach_graph_model(
                 "features": features,
                 "roles": roles or ["user"],
                 "links": used_links,
-                "path": [node_by_id[node_id].get("title") or node_id for node_id in node_sequence],
-                "states": [{"title": node_by_id[node_id].get("title") or node_id, "url": node_by_id[node_id].get("url") or ""} for node_id in node_sequence],
+                "path": [node_by_id[node_id].get("title") or node_id for node_id in visited_node_ids],
+                "states": [
+                    {
+                        "title": node_by_id[node_id].get("title") or node_id,
+                        "url": node_by_id[node_id].get("url") or "",
+                    }
+                    for node_id in visited_node_ids
+                ],
             }
         )
 
@@ -484,30 +684,39 @@ def attach_graph_model(
         current_node: str,
         segments: list[dict[str, Any]],
         used_links: int,
+        role: str,
     ) -> None:
         case = case_by_id[current_case_id]
         links = [link for link in (case.get("links") or []) if link.get("_valid", True)]
         if not links:
-            make_execution(source_table_id, source_case_id, segments, used_links)
+            make_execution(source_table_id, source_case_id, segments, used_links, role)
             return
         for link in links:
             target_node = link.get("node")
-            if used_links >= MAX_LINKS:
+            if used_links >= max_links:
                 problems.append(
-                    f'{file_label}: link chain from "{source_case_id}" exceeds {MAX_LINKS} redirects at node "{target_node}"'
+                    f'{file_label}: link chain from "{source_case_id}" exceeds {max_links} redirects at node "{target_node}"'
                 )
                 continue
-            route_steps = route_steps_between(current_node, target_node)
-            if route_steps is None:
-                problems.append(f'{file_label}: no route from "{current_node}" to link target node "{target_node}"')
-                continue
             for target_case_id in link.get("cases", []):
+                target_case = case_by_id[target_case_id]
+                target_table = tables_by_id.get(target_case.get("table", ""), {})
+                route_target = target_case.get("route") or target_table.get("route") or target_node
+                route = route_between(current_node, route_target)
+                if route is None:
+                    problems.append(
+                        f'{file_label}: no route from "{current_node}" to route node "{route_target}" '
+                        f'of link target node "{target_node}"'
+                    )
+                    continue
+                route_steps, route_nodes = route
                 next_segments = [
                     *segments,
                     {
                         "node": target_node,
-                        "case_id": target_case_id,
+                        "caseId": target_case_id,
                         "routeSteps": deepcopy(route_steps),
+                        "routeNodes": list(route_nodes),
                     },
                 ]
                 target_case = case_by_id[target_case_id]
@@ -519,21 +728,40 @@ def attach_graph_model(
                         target_node,
                         next_segments,
                         used_links + 1,
+                        role,
                     )
                 else:
-                    make_execution(source_table_id, source_case_id, next_segments, used_links + 1)
+                    make_execution(source_table_id, source_case_id, next_segments, used_links + 1, role)
 
     for table in graph_tables:
         node_id = table.get("node")
         if not node_id:
             continue
-        start_route = [step for edge in routes.get(node_id, []) for step in _route_steps(edge)]
         for case in sorted((item for item in cases if item["table"] == table["id"]), key=lambda item: item.get("num", 0)):
-            segments = [{"node": node_id, "case_id": case["id"], "routeSteps": deepcopy(start_route)}]
-            if case.get("links"):
-                expand_case(table["id"], case["id"], case["id"], node_id, segments, 0)
-            else:
-                make_execution(table["id"], case["id"], segments, 0)
+            # Role matrix: a multi-role case gets one execution per role.
+            case_roles = case.get("roles") or table.get("roles") or []
+            roles_to_run = list(dict.fromkeys(case_roles or ["user"]))
+            for role in roles_to_run:
+                route_target = case.get("route") or table.get("route") or node_id
+                start_route_edges = _shortest_route(nodes, all_edges, start, route_target) or []
+                start_route = [step for edge in start_route_edges for step in _route_steps(edge)]
+                start_route_nodes = (
+                    [start, *[edge["target"] for edge in start_route_edges]]
+                    if route_target == start or start_route_edges
+                    else [route_target]
+                )
+                segments = [
+                    {
+                        "node": node_id,
+                        "caseId": case["id"],
+                        "routeSteps": deepcopy(start_route),
+                        "routeNodes": list(start_route_nodes),
+                    }
+                ]
+                if case.get("links"):
+                    expand_case(table["id"], case["id"], case["id"], node_id, segments, 0, role)
+                else:
+                    make_execution(table["id"], case["id"], segments, 0, role)
 
     for case in cases:
         for link in case.get("links") or []:
@@ -590,7 +818,80 @@ def graph_page_id(graph: dict[str, Any]) -> str:
     return page_file_stem(f"{graph.get('id', 'graph')}_graph")
 
 
-def route_keys_by_case(model: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
+def model_graphs(model: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Graphs of a model; falls back to the single `model.graph` of 0.3.0 models."""
+    if not model:
+        return []
+    graphs = model.get("graphs")
+    if isinstance(graphs, list) and graphs:
+        return graphs
+    graph = model.get("graph")
+    return [graph] if graph else []
+
+
+def graph_for_table(model: dict[str, Any] | None, table: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Graph that owns a table: resolved via `table.graph`, with the single legacy `model.graph` fallback."""
+    graphs = model_graphs(model)
+    if not graphs:
+        return None
+    graph_id = (table or {}).get("graph")
+    if graph_id:
+        for graph in graphs:
+            if graph.get("id") == graph_id:
+                return graph
+        return None
+    return graphs[0] if len(graphs) == 1 else None
+
+
+def graph_page_for_case(model: dict[str, Any] | None, case_id: str) -> dict[str, str | None]:
+    """Graph Page Object reference of a case (`graphId`, `pageId`)."""
+    case = next((item for item in (model or {}).get("tc", []) if item.get("id") == case_id), None)
+    table = next(
+        (item for item in (model or {}).get("tables", []) if case and item.get("id") == case.get("table")),
+        None,
+    )
+    graphs = (model or {}).get("graphs") or []
+    fallback = (model or {}).get("graph") or {}
+    graph_id = (table or {}).get("graph") or fallback.get("id") or (graphs[0].get("id") if len(graphs) == 1 else None)
+    return {"graphId": graph_id, "pageId": page_file_stem(f"{graph_id}_graph") if graph_id else None}
+
+
+def case_states(model: dict[str, Any] | None, case_id: str) -> list[dict[str, Any]]:
+    """States of a case: every node traversed by its executions (start, route
+    nodes and the table node), with a fallback to the table states of legacy
+    tables. Gates use this single source instead of `table.states`."""
+    states: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(state: dict[str, Any]) -> None:
+        key = (str(state.get("title") or ""), str(state.get("url") or ""))
+        if key in seen:
+            return
+        seen.add(key)
+        states.append(state)
+
+    for execution in (model or {}).get("executions") or []:
+        runs_case = (
+            execution.get("sourceCase") == case_id
+            or case_id in (execution.get("caseIds") or [])
+            or any(segment.get("caseId") == case_id for segment in execution.get("segments") or [])
+        )
+        if not runs_case:
+            continue
+        for state in execution.get("states") or []:
+            add(state)
+    if not states:
+        case = next((item for item in (model or {}).get("tc", []) if item.get("id") == case_id), None)
+        table = next(
+            (item for item in (model or {}).get("tables", []) if case and item.get("id") == case.get("table")),
+            None,
+        )
+        for state in (table or {}).get("states") or []:
+            add(state)
+    return states
+
+
+def route_keys_by_case(model: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Route-step keys required by every case.
 
     Each segment of each execution that runs the case contributes its
@@ -598,18 +899,24 @@ def route_keys_by_case(model: dict[str, Any]) -> dict[str, dict[str, list[str]]]
     table Page Object, so every gate has to check both before it may call a
     case automated.
     """
-    collected: dict[str, tuple[set[str], set[str]]] = {}
+    collected: dict[str, tuple[set[str], set[str], str | None, str | None]] = {}
     for execution in model.get("executions") or []:
         for segment in execution.get("segments", []):
-            case_id = segment.get("case_id")
+            case_id = segment.get("caseId")
             if not case_id:
                 continue
-            actions, checks = collected.setdefault(case_id, (set(), set()))
+            actions, checks, graph_id, page_id = collected.setdefault(case_id, (set(), set(), None, None))
+            ref = graph_page_for_case(model, case_id)
+            if ref.get("graphId"):
+                graph_id = ref["graphId"]
+            if ref.get("pageId"):
+                page_id = ref["pageId"]
             for step in segment.get("routeSteps", []):
                 actions.add(key_of(step))
                 for expectation in step.get("expects", []):
                     checks.add(key_of(expectation))
+            collected[case_id] = (actions, checks, graph_id, page_id)
     return {
-        case_id: {"actions": sorted(actions), "checks": sorted(checks)}
-        for case_id, (actions, checks) in collected.items()
+        case_id: {"actions": sorted(actions), "checks": sorted(checks), "graph": graph_id, "pageId": page_id}
+        for case_id, (actions, checks, graph_id, page_id) in collected.items()
     }

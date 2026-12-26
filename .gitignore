@@ -29,3 +29,15 @@ examples/basic-py/e2e/model/completeness.json
 examples/basic-py/e2e/model/completeness.report.md
 examples/basic-py/e2e/model/quality.baseline.json
 examples/basic-py/e2e/model/testid-allowlist.json
+
+# Artifacts of the other example projects (models, reports, run results)
+examples/*/e2e/allure-results/
+examples/*/e2e/test-results/
+examples/*/e2e/model/model.json
+examples/*/e2e/model/requirements.json
+examples/*/e2e/model/traceability.json
+examples/*/e2e/model/optimal.json
+examples/*/e2e/model/optimal.report.md
+examples/*/e2e/model/results.json
+examples/*/e2e/model/completeness.json
+examples/*/e2e/model/completeness.report.md

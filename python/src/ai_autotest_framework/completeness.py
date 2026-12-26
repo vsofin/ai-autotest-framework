@@ -12,7 +12,7 @@ from .app_source import normalize_route
 from .baseline import check_ratchet, read_baseline, update_baseline
 from .cli_options import parse_cli_options
 from .coverage import read_model_json
-from .graph import graph_page_id, route_keys_by_case
+from .graph import case_states, graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
 from .page_ast import analyze_page_object, extract_used_test_ids
@@ -76,10 +76,23 @@ def analyze_completeness(
         for code in tc.get("reqs", []):
             cases_by_req.setdefault(code, []).append(tc)
 
-    # Route steps of a state graph run through the graph Page Object.
+    # Route steps of a state graph run through the graph Page Object of the
+    # table's graph (`table.graph`); multi-graph models keep one Page Object per role.
     route_keys = route_keys_by_case(model)
-    graph_id = graph_page_id(model["graph"]) if model.get("graph") else None
-    graph_page = pages.get(graph_id) if graph_id else None
+    graphs = model.get("graphs") or []
+    fallback_graph_id = (model.get("graph") or {}).get("id") or (
+        graphs[0].get("id") if len(graphs) == 1 else None
+    )
+
+    def graph_page_of(tc: dict[str, Any], route: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+        graph_id = (
+            route.get("graph")
+            or (tables_by_id.get(tc.get("table")) or {}).get("graph")
+            or fallback_graph_id
+        )
+        if not graph_id:
+            return None, None
+        return graph_id, pages.get(graph_page_id({"id": graph_id}))
 
     def is_case_real_automated(tc: dict[str, Any]) -> dict[str, Any]:
         page = pages.get(tc.get("table", ""))
@@ -101,6 +114,7 @@ def analyze_completeness(
                     weak.append(f"{tc.get('table')}:{check_key}")
         route = route_keys.get(tc.get("id", ""))
         if route:
+            graph_id, graph_page = graph_page_of(tc, route)
             if not graph_page:
                 ok = False
             else:
@@ -135,6 +149,7 @@ def analyze_completeness(
                     keys.append(f"check:{key_of(exp)}")
         route = route_keys.get(tc.get("id", ""))
         if route:
+            _, graph_page = graph_page_of(tc, route)
             for key in route["actions"]:
                 info = (graph_page or {}).get("actions", {}).get(key)
                 if not info or info.get("status") == "stub":
@@ -216,26 +231,16 @@ def analyze_completeness(
         screen_dynamic = any(":param" in screen or "{" in screen for screen in req_screens)
         screen_covered = True
         screen_known = False
-        executions_by_case: dict[str, list[dict[str, Any]]] = {}
-        for execution in model.get("executions") or []:
-            execution_source = execution.get("sourceCase") or (execution.get("caseIds") or [None])[0]
-            if execution_source:
-                executions_by_case.setdefault(str(execution_source), []).append(execution)
         if req.get("kind") == "UI" and not is_deferred_req and cases and req_screens:
             case_urls: set[str] = set()
             for tc in cases:
-                table = tables_by_id.get(tc.get("table"))
-                table_states = (table or {}).get("states") or []
-                execution_states: list[dict[str, Any]] = []
-                for execution in executions_by_case.get(tc.get("id", ""), []):
-                    execution_states.extend(execution.get("states") or [])
-                for state in (execution_states or table_states):
+                for state in case_states(model, tc.get("id", "")):
                     if state.get("url"):
                         case_urls.add(normalize_route(state["url"]))
 
             def screen_matches(screen: str, known_urls: set[str] = case_urls) -> bool:
                 if ":param" in screen or "{" in screen:
-                    parent = re.sub(r"(:\w+|\{[^}]+\}).*$", "", screen)
+                    parent = re.sub(r"(:\w+|\{[^}]+\}).*$", "", screen).rstrip("/")
                     if not parent or parent == "/":
                         return True
                     return any(url == parent or url.startswith(f"{parent}/") for url in known_urls)
@@ -335,6 +340,16 @@ def analyze_completeness(
     model_routes_set: set[str] = set()
     for table in model.get("tables", []):
         for state in table.get("states") or []:
+            if state.get("url"):
+                model_routes_set.add(normalize_route(state["url"]))
+    # Graph nodes without tables (start, intermediate) and every node a case
+    # traverses are model states too.
+    for graph in model_graphs(model):
+        for node in graph.get("nodes") or []:
+            if node.get("url"):
+                model_routes_set.add(normalize_route(node["url"]))
+    for execution in model.get("executions") or []:
+        for state in execution.get("states") or []:
             if state.get("url"):
                 model_routes_set.add(normalize_route(state["url"]))
     routes_without_requirements = [route for route in app_routes if normalize_route(route) not in req_routes_set]
@@ -639,8 +654,8 @@ def collect_completeness(config: dict[str, Any], *, include_internal: bool = Fal
         table["id"]: analyze_page_object(read_page_text(paths["pagesDir"], table["id"]))
         for table in model.get("tables", [])
     }
-    if model.get("graph"):
-        graph_stem = graph_page_id(model["graph"])
+    for graph in model_graphs(model):
+        graph_stem = graph_page_id(graph)
         pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem))
     app = config.get("app") or {}
     unit_refs = app.get("scanUnitRequirementRefs", lambda: {})() if callable(app.get("scanUnitRequirementRefs")) else {}

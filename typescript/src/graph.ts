@@ -2,13 +2,17 @@
 //
 // A graph file (`*.graph.md`) declares state nodes (URL templates) and explicit
 // transitions. Menu transitions are synthesized from node `menu` labels. Tables
-// attach to nodes with `node:` + `kind: positive|negative`. Scenario links
-// (`-> link: node | table.tcN, ...`) expand branches; link chains are limited
-// to two redirects.
+// attach to nodes with `node:` + `kind: positive|negative`. A graph may declare
+// `role:` (one role or a comma-separated list); a model directory may hold one
+// common graph or several role graphs with non-overlapping roles. Scenario
+// links (`-> link: node | table.tcN, ...`) expand branches; link chains are
+// limited to two redirects and cannot cross graphs.
 
+import { GENERATORS } from "./data.js";
 import { keyOf, resolveKeys, slug } from "./keys.js";
 import { parseDataToken, splitDataSuffix, splitExplicitId } from "./text-model.js";
 import type {
+    GraphPolicy,
     ModelCase,
     ModelEdge,
     ModelExecution,
@@ -16,6 +20,7 @@ import type {
     ModelLink,
     ModelNode,
     ModelSegment,
+    ModelState,
     ModelStep,
     ModelTable,
     TestModel,
@@ -23,22 +28,37 @@ import type {
 
 export const MAX_LINKS = 2;
 export const TABLE_KINDS = ["positive", "negative"] as const;
+export const DEFAULT_MENU_STEP_TEXT = "открыть в главном меню раздел {label}";
+export const DEFAULT_MENU_STEP_ID = "open-menu-{node}";
 const GRAPH_ID_RE = /^[a-z0-9]+([._-][a-z0-9]+)*$/;
+
+/// Substitute `{name}` placeholders of a graph policy template.
+function applyTemplate(template: string, values: Record<string, string>): string {
+    return template.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? values[key] : match));
+}
 
 export interface ParsedGraph {
     graph: ModelGraph | null;
     problems: string[];
 }
 
-export function parseGraphFile(source: string, fileLabel: string): ParsedGraph {
+export function parseGraphFile(
+    source: string,
+    fileLabel: string,
+    { generators = GENERATORS }: { generators?: ReadonlySet<string> } = {},
+): ParsedGraph {
     const problems: string[] = [];
     let graphId = "";
     let start = "";
     let afterAuth = "";
+    let roles: string[] = [];
     const nodes: ModelNode[] = [];
     const edges: ModelEdge[] = [];
     let currentNode: ModelNode | null = null;
-    let currentEdge: (ModelEdge & { steps: Array<ModelStep & { override?: string | null; line?: number }> }) | null = null;
+    type RawStep = ModelStep & { override?: string | null; line?: number };
+    type RawExpectation = { text: string; override?: string | null; id?: string | null; data?: string | null };
+    let currentEdge: (ModelEdge & { steps: RawStep[] }) | null = null;
+    let currentEdgeStep: RawStep | null = null;
     const boolValue = (raw: string) => ["1", "true", "yes", "on"].includes(raw.trim().toLowerCase());
 
     const lines = source.replace(/\r\n?/g, "\n").split("\n");
@@ -70,7 +90,18 @@ export function parseGraphFile(source: string, fileLabel: string): ParsedGraph {
             const itemId = match[2].trim();
             if (kind === "node") {
                 if (!GRAPH_ID_RE.test(itemId)) problems.push(`${where}: invalid node id "${itemId}"`);
-                currentNode = { id: itemId, title: itemId, url: "", menu: "", menuSource: null, start: false, afterAuth: false, line: i + 1 };
+                currentNode = {
+                    id: itemId,
+                    title: itemId,
+                    url: "",
+                    menu: "",
+                    menuSource: null,
+                    start: false,
+                    afterAuth: false,
+                    allowSingleKind: false,
+                    allowStartTables: false,
+                    line: i + 1,
+                };
                 nodes.push(currentNode);
                 currentEdge = null;
             } else {
@@ -78,6 +109,7 @@ export function parseGraphFile(source: string, fileLabel: string): ParsedGraph {
                 currentEdge = { id: itemId, source: "", target: "", steps: [], line: i + 1 };
                 edges.push(currentEdge);
                 currentNode = null;
+                currentEdgeStep = null;
             }
             continue;
         }
@@ -95,7 +127,11 @@ export function parseGraphFile(source: string, fileLabel: string): ParsedGraph {
             else if (key === "menu-source" || key === "menusource") currentNode.menuSource = boolValue(value);
             else if (key === "start") currentNode.start = boolValue(value);
             else if (key === "after-auth" || key === "afterauth") currentNode.afterAuth = boolValue(value);
-            else problems.push(`${where}: unknown node field "${key}"`);
+            else if (key === "allow-single-kind" || key === "allowsinglekind") {
+                currentNode.allowSingleKind = boolValue(value);
+            } else if (key === "allow-start-tables" || key === "allowstarttables") {
+                currentNode.allowStartTables = boolValue(value);
+            } else problems.push(`${where}: unknown node field "${key}"`);
             continue;
         }
         if (currentEdge) {
@@ -106,8 +142,24 @@ export function parseGraphFile(source: string, fileLabel: string): ParsedGraph {
                     problems.push(`${where}: empty edge step text`);
                     continue;
                 }
-                const data = rawData !== null ? parseDataToken(rawData, where, problems) : null;
-                currentEdge.steps.push({ text, override: id, data, expects: [], line: i + 1 });
+                const data = rawData !== null ? parseDataToken(rawData, where, problems, generators) : null;
+                currentEdgeStep = { text, override: id, data, expects: [], line: i + 1 };
+                currentEdge.steps.push(currentEdgeStep);
+                continue;
+            }
+            if (trimmed.startsWith("=> ")) {
+                if (!currentEdgeStep) {
+                    problems.push(`${where}: expectation "=>" without a preceding "-" step`);
+                    continue;
+                }
+                const { head: beforeData, rawData } = splitDataSuffix(trimmed.slice(3));
+                const { head: text, id } = splitExplicitId(beforeData);
+                if (!text) {
+                    problems.push(`${where}: empty edge expectation text`);
+                    continue;
+                }
+                const data = rawData !== null ? parseDataToken(rawData, where, problems, generators) : null;
+                (currentEdgeStep.expects as RawExpectation[]).push({ text, override: id, data });
                 continue;
             }
             const meta = /^([a-z][a-z-]*):\s*(.*)$/i.exec(trimmed);
@@ -128,7 +180,17 @@ export function parseGraphFile(source: string, fileLabel: string): ParsedGraph {
             const value = meta[2].trim();
             if (key === "start") start = value;
             else if (key === "after-auth" || key === "afterauth") afterAuth = value;
-            else problems.push(`${where}: unknown graph field "${key}"`);
+            else if (key === "role" || key === "roles") {
+                roles = [
+                    ...new Set(
+                        value
+                            .split(",")
+                            .map((role) => role.trim().toLowerCase())
+                            .filter(Boolean),
+                    ),
+                ];
+                if (!roles.length) problems.push(`${where}: graph role is empty`);
+            } else problems.push(`${where}: unknown graph field "${key}"`);
             continue;
         }
         problems.push(`${where}: unexpected line "${trimmed}"`);
@@ -183,6 +245,7 @@ export function parseGraphFile(source: string, fileLabel: string): ParsedGraph {
             id: graphId,
             start,
             afterAuth,
+            roles,
             file: fileLabel,
             nodes,
             edges: edges as ModelEdge[],
@@ -237,8 +300,14 @@ export function attachGraphModel(
     tables: ModelTable[],
     cases: ModelCase[],
     fileLabel = "graph",
+    caseGraphById?: ReadonlyMap<string, string>,
+    policy: GraphPolicy = {},
 ): { problems: string[]; graph: ModelGraph; executions: ModelExecution[] } {
     const problems: string[] = [];
+    const requireKindPairs = policy.requireKindPairs !== false;
+    const maxLinks = policy.maxLinks ?? MAX_LINKS;
+    const menuStepText = policy.menuStep?.text?.trim() || DEFAULT_MENU_STEP_TEXT;
+    const menuStepId = policy.menuStep?.id?.trim() || DEFAULT_MENU_STEP_ID;
     const nodes = graph.nodes;
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
     const start = graph.start;
@@ -255,6 +324,9 @@ export function attachGraphModel(
         const nodeId = table.node ?? "";
         const kind = String(table.kind ?? "").toLowerCase();
         if (!nodeId && !kind) {
+            if (table.route) {
+                problems.push(`${fileLabel}: table "${table.id}" has route without node: and kind:`);
+            }
             // Legacy table outside the state graph; kept for gradual migration.
             continue;
         }
@@ -271,17 +343,28 @@ export function attachGraphModel(
             problems.push(`${fileLabel}: table "${table.id}" must declare kind: positive or kind: negative`);
         } else table.kind = kind as "positive" | "negative";
         table.node = nodeId;
+        table.graph = graph.id;
+        if (table.route && !nodeById.has(table.route)) {
+            problems.push(`${fileLabel}: table "${table.id}" route refers to unknown node "${table.route}"`);
+        }
         table.states = [{ title: node.title || nodeId, url: node.url }];
         table.path = [node.title || nodeId];
         tablesByNode.get(nodeId)!.push(table);
         graphTables.push(table);
     }
-    if (tablesByNode.get(start)?.length) {
+    if (tablesByNode.get(start)?.length && !nodeById.get(start)?.allowStartTables && !policy.allowStartTables) {
         problems.push(`${fileLabel}: start node "${start}" must have no decision tables`);
     }
     for (const [nodeId, nodeTables] of tablesByNode) {
-        if (!nodeTables.length) continue;
+        if (!nodeTables.length || !requireKindPairs) continue;
         const kinds = new Set(nodeTables.map((t) => t.kind));
+        const node = nodeById.get(nodeId);
+        if (node?.allowSingleKind) {
+            if (!kinds.has("positive") && !kinds.has("negative")) {
+                problems.push(`${fileLabel}: node "${nodeId}" must have at least one positive or negative decision table`);
+            }
+            continue;
+        }
         if (!kinds.has("positive") || !kinds.has("negative")) {
             problems.push(`${fileLabel}: node "${nodeId}" must have at least one positive and one negative decision table`);
         }
@@ -306,8 +389,8 @@ export function attachGraphModel(
                 target: target.id,
                 steps: [
                     {
-                        text: `открыть в главном меню раздел ${label}`,
-                        id: `open-menu-${target.id}`,
+                        text: applyTemplate(menuStepText, { label, node: target.id }),
+                        id: applyTemplate(menuStepId, { label, node: target.id }),
                         data: null,
                         expects: [],
                     },
@@ -326,6 +409,30 @@ export function attachGraphModel(
     flatSteps.forEach(({ step }, index) => {
         step.id = resolved.keys[index];
     });
+    // Expectations on edge steps: the same key rules as table expectations.
+    const flatExpects = allEdges.flatMap((edge) =>
+        edge.steps.flatMap((step) => ((step.expects ?? []) as Array<{ text: string; override?: string | null; id?: string | null; data?: string | null }>).map((exp) => ({ exp }))),
+    );
+    const resolvedExpects = resolveKeys(
+        flatExpects.map(({ exp }) => ({ text: exp.text, override: exp.override ?? exp.id ?? null })),
+    );
+    for (const problem of resolvedExpects.problems) problems.push(`${fileLabel}: ${problem}`);
+    flatExpects.forEach(({ exp }, index) => {
+        exp.id = resolvedExpects.keys[index];
+    });
+    // Drop parser-internal fields so the serialized graph is identical in both ports.
+    for (const edge of allEdges) {
+        edge.steps = edge.steps.map((step) => ({
+            text: step.text,
+            id: step.id,
+            data: step.data ?? null,
+            expects: (step.expects ?? []).map((exp: any) => ({
+                text: exp.text,
+                id: exp.id,
+                ...(exp.data !== undefined && exp.data !== null ? { data: exp.data } : {}),
+            })),
+        }));
+    }
     graph.edges = allEdges;
 
     for (const edge of allEdges) {
@@ -334,15 +441,38 @@ export function attachGraphModel(
         }
     }
 
+    const casesByTable = new Map<string, ModelCase[]>();
+    for (const item of cases) {
+        const list = casesByTable.get(item.table) ?? [];
+        list.push(item);
+        casesByTable.set(item.table, list);
+    }
     const routes = new Map<string, ModelEdge[]>();
     for (const node of nodes) {
         const route = shortestRoute(nodes, allEdges, start, node.id);
         if (route === null) {
-            if (tablesByNode.get(node.id)?.length) {
-                problems.push(`${fileLabel}: node "${node.id}" is unreachable from start node "${start}"`);
-            }
+            const direct = tablesByNode.get(node.id)?.some((table) => {
+                if (table.route) return false;
+                const tableCases = casesByTable.get(table.id) ?? [];
+                return tableCases.length === 0 || tableCases.some((item) => !item.route);
+            });
+            if (direct) problems.push(`${fileLabel}: node "${node.id}" is unreachable from start node "${start}"`);
             routes.set(node.id, []);
         } else routes.set(node.id, route);
+    }
+    for (const table of graphTables) {
+        const routeTarget = table.route || table.node;
+        if (routeTarget && shortestRoute(nodes, allEdges, start, routeTarget) === null) {
+            problems.push(`${fileLabel}: table "${table.id}" cannot reach route node "${routeTarget}" from start node "${start}"`);
+        }
+    }
+    for (const item of cases) {
+        if (!item.route) continue;
+        if (!nodeById.has(item.route)) {
+            problems.push(`${fileLabel}: case "${item.id}" route refers to unknown node "${item.route}"`);
+        } else if (shortestRoute(nodes, allEdges, start, item.route) === null) {
+            problems.push(`${fileLabel}: case "${item.id}" cannot reach route node "${item.route}" from start node "${start}"`);
+        }
     }
 
     const caseById = new Map(cases.map((item) => [item.id, item]));
@@ -366,7 +496,14 @@ export function attachGraphModel(
             for (const caseId of link.cases) {
                 const target = caseById.get(caseId);
                 if (!target) {
-                    problems.push(`${fileLabel}: case "${item.id}" links to unknown case "${caseId}"`);
+                    const ownerGraph = caseGraphById?.get(caseId);
+                    if (ownerGraph && ownerGraph !== graph.id) {
+                        problems.push(
+                            `${fileLabel}: case "${item.id}" links to case "${caseId}" of graph "${ownerGraph}"; links cannot cross graphs`,
+                        );
+                    } else {
+                        problems.push(`${fileLabel}: case "${item.id}" links to unknown case "${caseId}"`);
+                    }
                     continue;
                 }
                 if (caseNode.get(caseId) !== link.node) {
@@ -378,25 +515,46 @@ export function attachGraphModel(
                 resolvedCases.push(caseId);
             }
             link.cases = resolvedCases;
-            if (!resolvedCases.length) invalidLinks.add(link);
-            if (shortestRoute(nodes, allEdges, caseNode.get(item.id) ?? "", link.node) === null) {
-                problems.push(
-                    `${fileLabel}: case "${item.id}" cannot reach link target node "${link.node}" from "${caseNode.get(item.id) ?? ""}"`,
-                );
+            if (!resolvedCases.length) {
                 invalidLinks.add(link);
+                continue;
             }
+            let reachable = false;
+            for (const caseId of resolvedCases) {
+                const targetCase = caseById.get(caseId);
+                const targetTable = tableById.get(targetCase?.table ?? "");
+                const routeTarget = targetCase?.route || targetTable?.route || link.node;
+                if (shortestRoute(nodes, allEdges, caseNode.get(item.id) ?? "", routeTarget) !== null) {
+                    reachable = true;
+                    continue;
+                }
+                problems.push(
+                    `${fileLabel}: case "${item.id}" cannot reach route node "${routeTarget}" of link target node "${link.node}" from "${caseNode.get(item.id) ?? ""}"`,
+                );
+            }
+            if (!reachable) invalidLinks.add(link);
         }
     }
 
     const executions: ModelExecution[] = [];
     const caseSteps = (caseId: string) => (caseById.get(caseId)?.steps ?? []).map((step) => ({ ...step, expects: step.expects.map((e) => ({ ...e })) }));
-    const routeStepsBetween = (source: string, target: string): ModelStep[] | null => {
+    const routeBetween = (source: string, target: string): { steps: ModelStep[]; nodes: string[] } | null => {
         const route = shortestRoute(nodes, allEdges, source, target);
         if (route === null) return null;
-        return route.flatMap(routeSteps);
+        return {
+            steps: route.flatMap(routeSteps),
+            nodes: [source, ...route.map((edge) => edge.target)],
+        };
     };
-    const makeExecution = (sourceTableId: string, sourceCaseId: string, segments: ModelSegment[], usedLinks: number) => {
+    const makeExecution = (
+        sourceTableId: string,
+        sourceCaseId: string,
+        segments: ModelSegment[],
+        usedLinks: number,
+        role: string,
+    ) => {
         const chainCases = segments.map((segment) => caseById.get(segment.caseId)!);
+        const multiRole = (caseById.get(sourceCaseId)?.roles?.length ?? 0) > 1;
         const reqs: string[] = [];
         const tags: string[] = [];
         const epics: string[] = [];
@@ -410,8 +568,18 @@ export function attachGraphModel(
             for (const role of c.roles) if (!roles.includes(role)) roles.push(role);
         }
         const chainNames = segments.map((segment) => segment.caseId);
+        const visitedNodeIds: string[] = [];
+        for (const segment of segments) {
+            const trail = segment.routeNodes?.length ? segment.routeNodes : [segment.node];
+            for (const nodeId of trail) {
+                if (!nodeId) continue;
+                if (visitedNodeIds[visitedNodeIds.length - 1] !== nodeId) visitedNodeIds.push(nodeId);
+            }
+            if (visitedNodeIds[visitedNodeIds.length - 1] !== segment.node) visitedNodeIds.push(segment.node);
+        }
         const suffix = chainNames.length > 1 ? `__then_${chainNames.slice(1).map(slug).join("_")}` : "";
-        const baseName = `test_${slug(sourceCaseId.replace(/\./g, "_"))}${slug(chainCases[0].title ?? "") ? `_${slug(chainCases[0].title)}` : ""}${suffix ? `_${suffix}` : ""}`;
+        const roleSuffix = multiRole && role ? `_for_${slug(role)}` : "";
+        const baseName = `test_${slug(sourceCaseId.replace(/\./g, "_"))}${slug(chainCases[0].title ?? "") ? `_${slug(chainCases[0].title)}` : ""}${suffix ? `_${suffix}` : ""}${roleSuffix}`;
         let name = baseName.replace(/[^A-Za-z0-9_]/g, "_");
         if (!name || /^[0-9]/.test(name)) name = `_${name}`;
         let candidate = name;
@@ -421,11 +589,13 @@ export function attachGraphModel(
             chainNames.length > 1
                 ? `${chainCases[0].title} → ${chainNames.slice(1).map((id) => caseById.get(id)?.title ?? id).join(" → ")}`
                 : chainCases[0].title;
+        const executionRole = role || roles[0] || "user";
         executions.push({
-            id: chainNames.join(" → "),
+            id: chainNames.join(" → ") + (multiRole && role ? ` [${role}]` : ""),
             name: candidate,
             table: sourceTableId,
             sourceCase: sourceCaseId,
+            role: executionRole,
             caseIds: chainNames,
             segments,
             title,
@@ -435,8 +605,11 @@ export function attachGraphModel(
             roles: roles.length ? roles : ["user"],
             tags,
             links: usedLinks,
-            path: segments.map((s) => nodeById.get(s.node)?.title ?? s.node),
-            states: segments.map((s) => ({ title: nodeById.get(s.node)?.title ?? s.node, url: nodeById.get(s.node)?.url ?? "" })),
+            path: visitedNodeIds.map((nodeId) => nodeById.get(nodeId)?.title ?? nodeId),
+            states: visitedNodeIds.map((nodeId) => ({
+                title: nodeById.get(nodeId)?.title ?? nodeId,
+                url: nodeById.get(nodeId)?.url ?? "",
+            })),
         });
     };
     const expandCase = (
@@ -446,44 +619,70 @@ export function attachGraphModel(
         currentNode: string,
         segments: ModelSegment[],
         usedLinks: number,
+        role: string,
     ) => {
         const item = caseById.get(currentCaseId)!;
         const links = (item.links ?? []).filter((link) => !invalidLinks.has(link));
         if (!links.length) {
-            makeExecution(sourceTableId, sourceCaseId, segments, usedLinks);
+            makeExecution(sourceTableId, sourceCaseId, segments, usedLinks, role);
             return;
         }
         for (const link of links) {
-            if (usedLinks >= MAX_LINKS) {
-                problems.push(`${fileLabel}: link chain from "${sourceCaseId}" exceeds ${MAX_LINKS} redirects at node "${link.node}"`);
-                continue;
-            }
-            const steps = routeStepsBetween(currentNode, link.node);
-            if (steps === null) {
-                problems.push(`${fileLabel}: no route from "${currentNode}" to link target node "${link.node}"`);
+            if (usedLinks >= maxLinks) {
+                problems.push(`${fileLabel}: link chain from "${sourceCaseId}" exceeds ${maxLinks} redirects at node "${link.node}"`);
                 continue;
             }
             for (const targetCaseId of link.cases) {
+                const targetCase = caseById.get(targetCaseId);
+                const targetTable = tableById.get(targetCase?.table ?? "");
+                const routeTarget = targetCase?.route || targetTable?.route || link.node;
+                const route = routeBetween(currentNode, routeTarget);
+                if (route === null) {
+                    problems.push(`${fileLabel}: no route from "${currentNode}" to route node "${routeTarget}" of link target node "${link.node}"`);
+                    continue;
+                }
                 const nextSegments: ModelSegment[] = [
                     ...segments,
-                    { node: link.node, caseId: targetCaseId, routeSteps: steps.map((s) => ({ ...s, expects: s.expects.map((e) => ({ ...e })) })) },
+                    {
+                        node: link.node,
+                        caseId: targetCaseId,
+                        routeSteps: route.steps.map((s) => ({ ...s, expects: s.expects.map((e) => ({ ...e })) })),
+                        routeNodes: [...route.nodes],
+                    },
                 ];
-                const targetCase = caseById.get(targetCaseId)!;
-                if (targetCase.links?.length) {
-                    expandCase(sourceTableId, sourceCaseId, targetCaseId, link.node, nextSegments, usedLinks + 1);
+                if (targetCase?.links?.length) {
+                    expandCase(sourceTableId, sourceCaseId, targetCaseId, link.node, nextSegments, usedLinks + 1, role);
                 } else {
-                    makeExecution(sourceTableId, sourceCaseId, nextSegments, usedLinks + 1);
+                    makeExecution(sourceTableId, sourceCaseId, nextSegments, usedLinks + 1, role);
                 }
             }
         }
     };
     for (const table of graphTables) {
         if (!table.node) continue;
-        const startRoute = (routes.get(table.node) ?? []).flatMap(routeSteps).map((s) => ({ ...s, expects: s.expects.map((e) => ({ ...e })) }));
         for (const item of cases.filter((c) => c.table === table.id).sort((a, b) => a.num - b.num)) {
-            const segments: ModelSegment[] = [{ node: table.node, caseId: item.id, routeSteps: startRoute.map((s) => ({ ...s, expects: s.expects.map((e) => ({ ...e })) })) }];
-            if (item.links?.length) expandCase(table.id, item.id, item.id, table.node, segments, 0);
-            else makeExecution(table.id, item.id, segments, 0);
+            // Role matrix: a multi-role case gets one execution per role.
+            const caseRoles = item.roles.length ? item.roles : table.roles;
+            const rolesToRun = [...new Set(caseRoles.length ? caseRoles : ["user"])];
+            for (const role of rolesToRun) {
+                const routeTarget = item.route || table.route || table.node;
+                const startRouteEdges = shortestRoute(nodes, allEdges, start, routeTarget) ?? [];
+                const startRoute = startRouteEdges.flatMap(routeSteps).map((s) => ({ ...s, expects: s.expects.map((e) => ({ ...e })) }));
+                const startRouteNodes =
+                    routeTarget === start || startRouteEdges.length
+                        ? [start, ...startRouteEdges.map((edge) => edge.target)]
+                        : [routeTarget];
+                const segments: ModelSegment[] = [
+                    {
+                        node: table.node,
+                        caseId: item.id,
+                        routeSteps: startRoute.map((s) => ({ ...s, expects: s.expects.map((e) => ({ ...e })) })),
+                        routeNodes: [...startRouteNodes],
+                    },
+                ];
+                if (item.links?.length) expandCase(table.id, item.id, item.id, table.node, segments, 0, role);
+                else makeExecution(table.id, item.id, segments, 0, role);
+            }
         }
     }
     // Page Object keys are merged across every table of a chain (and with the
@@ -533,19 +732,100 @@ export function attachGraphModel(
 }
 
 /// Page Object module id of the state graph: its transition (route) actions.
-export function graphPageId(graph: ModelGraph): string {
+export function graphPageId(graph: { id: string }): string {
     return `${graph.id}_graph`;
+}
+
+/// Graphs of a model. Falls back to the single `model.graph` of 0.3.0 models.
+export function modelGraphs(model: { graph?: ModelGraph; graphs?: ModelGraph[] } | null | undefined): ModelGraph[] {
+    if (Array.isArray(model?.graphs) && model.graphs.length) return model.graphs;
+    return model?.graph ? [model.graph] : [];
+}
+
+/// The graph that owns a table: resolved via `table.graph`, with the single
+/// legacy `model.graph` fallback for 0.3.0 models.
+export function graphForTable(
+    model: { graph?: ModelGraph; graphs?: ModelGraph[] } | null | undefined,
+    table: ModelTable | null | undefined,
+): ModelGraph | undefined {
+    const graphs = modelGraphs(model);
+    if (!graphs.length) return undefined;
+    if (table?.graph) return graphs.find((graph) => graph.id === table.graph);
+    if (graphs.length === 1) return graphs[0];
+    return undefined;
+}
+
+/// Graph Page Object reference of a case: resolves the case table and its
+/// graph so gates do not duplicate the `route.graph → table.graph → model.graph`
+/// fallback.
+export function graphPageForCase(
+    model: { graph?: ModelGraph; graphs?: ModelGraph[]; tables?: ModelTable[]; tc?: ModelCase[] } | null | undefined,
+    caseId: string,
+): { graphId: string | null; pageId: string | null } {
+    const caseItem = model?.tc?.find((item) => item.id === caseId);
+    const table = caseItem ? model?.tables?.find((item) => item.id === caseItem.table) : undefined;
+    const graphId =
+        table?.graph ?? model?.graph?.id ?? (model?.graphs?.length === 1 ? model.graphs[0].id : null);
+    return { graphId, pageId: graphId ? graphPageId({ id: graphId }) : null };
+}
+
+/// States of a case: every node traversed by its executions (start, route
+/// nodes and the table node), with a fallback to the table states of legacy
+/// tables. Gates use this single source instead of `table.states`.
+export function caseStates(
+    model: { tables?: ModelTable[]; tc?: ModelCase[]; executions?: ModelExecution[] } | null | undefined,
+    caseId: string,
+): ModelState[] {
+    const states: ModelState[] = [];
+    const seen = new Set<string>();
+    const add = (state: ModelState) => {
+        const key = `${state.title}\u0000${state.url}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        states.push(state);
+    };
+    for (const execution of model?.executions ?? []) {
+        const runsCase =
+            execution.sourceCase === caseId ||
+            (execution.caseIds ?? []).includes(caseId) ||
+            (execution.segments ?? []).some((segment) => segment.caseId === caseId);
+        if (!runsCase) continue;
+        for (const state of execution.states ?? []) add(state);
+    }
+    if (!states.length) {
+        const caseItem = model?.tc?.find((item) => item.id === caseId);
+        const table = caseItem ? model?.tables?.find((item) => item.id === caseItem.table) : undefined;
+        for (const state of table?.states ?? []) add(state);
+    }
+    return states;
 }
 
 /// Route-step keys required by every case: each segment of each execution
 /// that runs the case contributes its transition steps. These keys live in
 /// the graph Page Object, not in the table Page Object, so every gate has to
 /// check both before it may call a case automated.
-export function routeKeysByCase(model: TestModel): Map<string, { actions: string[]; checks: string[] }> {
-    const collected = new Map<string, { actions: Set<string>; checks: Set<string> }>();
+export interface RouteKeys {
+    actions: string[];
+    checks: string[];
+    /// Id of the graph Page Object owner (`table.graph`), `null` for legacy tables.
+    graph: string | null;
+    /// Module id of the graph Page Object (`<graph>_graph`), resolved by `graphPageForCase`.
+    pageId: string | null;
+}
+
+export function routeKeysByCase(model: TestModel): Map<string, RouteKeys> {
+    const collected = new Map<string, { actions: Set<string>; checks: Set<string>; graph: string | null; pageId: string | null }>();
     for (const execution of model.executions ?? []) {
         for (const segment of execution.segments ?? []) {
-            const entry = collected.get(segment.caseId) ?? { actions: new Set<string>(), checks: new Set<string>() };
+            const entry = collected.get(segment.caseId) ?? {
+                actions: new Set<string>(),
+                checks: new Set<string>(),
+                graph: null,
+                pageId: null,
+            };
+            const ref = graphPageForCase(model, segment.caseId);
+            if (ref.graphId) entry.graph = ref.graphId;
+            if (ref.pageId) entry.pageId = ref.pageId;
             for (const step of segment.routeSteps ?? []) {
                 entry.actions.add(keyOf(step));
                 for (const exp of step.expects ?? []) entry.checks.add(keyOf(exp));
@@ -553,9 +833,14 @@ export function routeKeysByCase(model: TestModel): Map<string, { actions: string
             collected.set(segment.caseId, entry);
         }
     }
-    const out = new Map<string, { actions: string[]; checks: string[] }>();
+    const out = new Map<string, RouteKeys>();
     for (const [caseId, entry] of collected) {
-        out.set(caseId, { actions: [...entry.actions].sort(), checks: [...entry.checks].sort() });
+        out.set(caseId, {
+            actions: [...entry.actions].sort(),
+            checks: [...entry.checks].sort(),
+            graph: entry.graph,
+            pageId: entry.pageId,
+        });
     }
     return out;
 }

@@ -99,6 +99,49 @@ The same patterns drive the obligation coverage elements
 (`obl:<CODE>:<kind>`) of `atf optimal`, so `atf check` and `atf optimal` agree
 on which cases prove a prohibition, a boundary, or a branch.
 
+## Linter rule sets and custom rules
+
+`atf utr-lint` supports two built-in rule sets and project regex rules,
+configured by `utr.lint` in `atf.config`:
+
+```js
+utr: {
+    lint: {
+        ruleset: "ru-utr", // "ste100" (default) or "ru-utr"
+        maxWords: 20,
+        allowedWords: ["payload"],
+        rules: [
+            { id: "CUSTOM-01", severity: "error", pattern: "TODO", flags: "i", message: "remove TODO" },
+        ],
+    },
+}
+```
+
+| Rule | Rule set | Check | Severity |
+| --- | --- | --- | --- |
+| `STE-01` / `RU-01` | both | Sentence longer than 20 words (strict) or 25 words (normal). | error in strict, warning in normal |
+| `STE-02` / `RU-02` | both | Semicolon: write two sentences. | warning |
+| `STE-03` | ste100 | Passive voice: name the actor. | warning |
+| `STE-04` | ste100 | Hedged or vague word. | warning |
+| `STE-05` | ste100 | Contraction. | warning |
+| `STE-06` | ste100 | Phrasal verb. | warning |
+| `STE-07` | ste100 | Nominalization. | warning |
+| `RU-03` | ru-utr | Bureaucratism (канцеляризм): write simpler. | warning |
+| `RU-04` | ru-utr | Verb + verbal noun: keep one verb. | warning |
+| `RU-05` | ru-utr | Passive voice: name the actor. | warning |
+| `RU-06` | ru-utr | Complex sentence (10+ words, 4+ connectives). | warning |
+| `RU-07` | ru-utr | Vague formulation. | warning |
+| `RU-08` | ru-utr | Marketing word. | warning |
+| `RU-09` | ru-utr | Dangling conjunction at the end of a sentence. | warning |
+| `UTR-01`–`UTR-03` | both | Requirement table structure (code, columns, cells). | error |
+| `CUSTOM` | `rules` | Regex `pattern` (flags `i`, `m`, `s`) against every sentence. | as configured |
+
+`ru-utr` is a deterministic subset of the Russian UTR rules (GOST R 58049-2017)
+without morphology; the full rule set with morphology lives in
+`vendor/russian-utr-skill`. `rules` are matched against each sentence after
+inline code spans are blanked; the finding message is `message` or
+`matched "<text>"`.
+
 ## Limits
 
 Both the linter and obligation detection use regular expressions, not a

@@ -333,12 +333,13 @@ def _case_text_parts(case: dict[str, Any], code: str | None = None) -> list[str]
             for exp in step.get("expects") or []:
                 parts.extend([str(exp.get("text") or ""), str(exp.get("data") or "")])
         return parts
+    # Scoped expectations prove the requirement: every step text and data
+    # stays as context, only the expectations bound to this code are included.
+    parts.append(str(case.get("title") or ""))
     for step in steps:
         matched = [
             exp for exp in (step.get("expects") or []) if isinstance(exp.get("reqs"), list) and code in exp["reqs"]
         ]
-        if not matched:
-            continue
         parts.extend([str(step.get("text") or ""), str(step.get("data") or "")])
         for exp in matched:
             parts.extend([str(exp.get("text") or ""), str(exp.get("data") or "")])

@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,12 @@ from typing import Any
 from .text_model import create_text_model_source
 
 CONFIG_NAMES = ("atf.config.py", "atf.config.json", "atf.config.toml")
+
+
+def model_options(config: dict[str, Any]) -> dict[str, Any] | None:
+    """Options a model source receives from the project configuration."""
+    graph = config.get("graph")
+    return {"graph": graph} if graph else None
 
 
 def _snake_to_camel(name: str) -> str:
@@ -208,6 +215,64 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
     for role in config["roles"]:
         if not isinstance(role, dict) or not role.get("fixture"):
             raise ValueError(f"{where('roles')} entries must provide fixture")
+    graph_policy = config.get("graph")
+    if graph_policy is not None:
+        if not isinstance(graph_policy, dict):
+            raise ValueError(f'{where("graph")} must be an object')
+        menu_step = graph_policy.get("menuStep", graph_policy.get("menu_step"))
+        if menu_step is not None:
+            if (
+                not isinstance(menu_step, dict)
+                or not isinstance(menu_step.get("text"), str)
+                or not menu_step["text"].strip()
+                or not isinstance(menu_step.get("id"), str)
+                or not menu_step["id"].strip()
+            ):
+                raise ValueError(f'{where("graph.menuStep")} must provide non-empty {{ text, id }}')
+            if "{label}" not in menu_step["text"]:
+                raise ValueError(f'{where("graph.menuStep.text")} must contain the {{label}} placeholder')
+            if "{node}" not in menu_step["id"]:
+                raise ValueError(f'{where("graph.menuStep.id")} must contain the {{node}} placeholder')
+        for camel, snake in (("requireKindPairs", "require_kind_pairs"), ("allowStartTables", "allow_start_tables")):
+            value = graph_policy.get(camel, graph_policy.get(snake))
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"{where(f'graph.{camel}')} must be a boolean")
+        max_links = graph_policy.get("maxLinks", graph_policy.get("max_links"))
+        if max_links is not None and (
+            not isinstance(max_links, int) or isinstance(max_links, bool) or max_links < 0
+        ):
+            raise ValueError(f'{where("graph.maxLinks")} must be a non-negative integer')
+    utr_cfg = config.get("utr")
+    if isinstance(utr_cfg, dict) and utr_cfg.get("lint") is not None:
+        lint = utr_cfg["lint"]
+        if not isinstance(lint, dict):
+            raise ValueError(f'{where("utr.lint")} must be an object')
+        ruleset = lint.get("ruleset")
+        if ruleset is not None and ruleset not in ("ste100", "ru-utr"):
+            raise ValueError(f'{where("utr.lint.ruleset")} must be "ste100" or "ru-utr"')
+        rules = lint.get("rules")
+        if rules is not None:
+            if not isinstance(rules, list):
+                raise ValueError(f'{where("utr.lint.rules")} must be an array')
+            for index, rule in enumerate(rules):
+                if (
+                    not isinstance(rule, dict)
+                    or not isinstance(rule.get("id"), str)
+                    or not rule["id"].strip()
+                    or not isinstance(rule.get("pattern"), str)
+                    or not rule["pattern"]
+                ):
+                    raise ValueError(
+                        f'{where(f"utr.lint.rules[{index}]")} must provide non-empty {{ id, pattern }}'
+                    )
+                if rule.get("severity") not in ("error", "warning"):
+                    raise ValueError(
+                        f'{where(f"utr.lint.rules[{index}].severity")} must be "error" or "warning"'
+                    )
+                try:
+                    re.compile(rule["pattern"])
+                except re.error as error:
+                    raise ValueError(f'{where(f"utr.lint.rules[{index}].pattern")}: {error}') from error
 
 
 def load_config(file: str | None = None, cwd: str | None = None) -> dict[str, Any]:

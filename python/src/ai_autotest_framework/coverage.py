@@ -9,7 +9,7 @@ from typing import Any
 
 from .baseline import check_ratchet, read_baseline, update_baseline
 from .cli_options import parse_cli_options
-from .graph import graph_page_id, route_keys_by_case
+from .graph import graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
 from .page_ast import analyze_page_object
@@ -35,13 +35,15 @@ def implemented_keys(text: str) -> dict[str, set[str]]:
 def read_pages(
     pages_dir: str,
     tables: list[dict[str, Any]],
-    graph_id: str | None = None,
+    graph_id: str | list[str] | None = None,
 ) -> dict[str, dict[str, set[str]]]:
     pages: dict[str, dict[str, set[str]]] = {}
     for table in tables:
         pages[table["id"]] = implemented_keys(read_page_text(pages_dir, table["id"]))
-    if graph_id:
-        pages[graph_id] = implemented_keys(read_page_text(pages_dir, graph_id))
+    ids = [graph_id] if isinstance(graph_id, str) else list(graph_id or [])
+    for item_id in ids:
+        if item_id:
+            pages[item_id] = implemented_keys(read_page_text(pages_dir, item_id))
     return pages
 
 
@@ -73,11 +75,23 @@ def analyze(
     def is_deferred(code: str) -> bool:
         return bool(deferred and epic_of(code) in deferred)
 
-    # Route steps of a state graph run through the graph Page Object, so a case
-    # is automated only when its table functions and its route functions exist.
+    # Route steps of a state graph run through the graph Page Object of the
+    # table's graph, so a case is automated only when its table functions and
+    # its own graph route functions exist.
     route_keys = route_keys_by_case(model)
-    graph = model.get("graph")
-    graph_page = pages.get(graph_page_id(graph)) if graph else None
+    tables_by_id = {table["id"]: table for table in model.get("tables", [])}
+    graphs = model.get("graphs") or []
+    fallback_graph_id = (model.get("graph") or {}).get("id") or (
+        graphs[0].get("id") if len(graphs) == 1 else None
+    )
+
+    def graph_page_for(item: dict[str, Any], route: dict[str, Any]) -> dict[str, Any] | None:
+        graph_id = (
+            route.get("graph")
+            or (tables_by_id.get(item.get("table", "")) or {}).get("graph")
+            or fallback_graph_id
+        )
+        return pages.get(graph_page_id({"id": graph_id})) if graph_id else None
 
     def is_case_automated(item: dict[str, Any]) -> bool:
         if not is_automated(item, pages.get(item.get("table", ""))):
@@ -85,6 +99,7 @@ def analyze(
         route = route_keys.get(item.get("id", ""))
         if not route:
             return True
+        graph_page = graph_page_for(item, route)
         if not graph_page:
             return False
         return all(key in graph_page["action"] for key in route["actions"]) and all(
@@ -232,7 +247,7 @@ def collect(config: dict[str, Any], *, with_allure: bool = True) -> dict[str, An
     pages = read_pages(
         paths["pagesDir"],
         model.get("tables", []),
-        graph_page_id(model["graph"]) if model.get("graph") else None,
+        [graph_page_id(graph) for graph in model_graphs(model)],
     )
     deferred = read_deferred(paths["deferred"])
     allure = read_allure_results(paths["allureDir"]) if with_allure else None

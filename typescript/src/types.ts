@@ -68,6 +68,14 @@ export interface ModelTable {
     title: string;
     node?: string | null;
     kind?: "positive" | "negative" | null;
+    /// Resolved id of the state graph that owns the table (`table.graph = graph.id`).
+    graph?: string | null;
+    /// Explicit `graph:` field declared in the table file; kept separate from
+    /// the resolved `graph` so formatting does not write computed values.
+    graphDeclared?: string | null;
+    /// Node reached by graph route steps before the table steps run. Defaults
+    /// to `node`; a static predecessor lets table steps open a dynamic target.
+    route?: string | null;
     sheet: string;
     epic?: string | null;
     feature?: string | null;
@@ -95,7 +103,11 @@ export interface ModelCase {
     tags: string[];
     steps: ModelStep[];
     links?: ModelLink[];
+    /// Per-case override of the graph route target (defaults to `table.route`).
+    route?: string | null;
     path?: string[];
+    /// Per-case screen chain override (`path:` after the case header).
+    states?: ModelState[];
 }
 
 export interface ModelNode {
@@ -106,6 +118,10 @@ export interface ModelNode {
     menuSource?: boolean | null;
     start?: boolean;
     afterAuth?: boolean;
+    /// Allows a node to have only positive or only negative decision tables.
+    allowSingleKind?: boolean;
+    /// Allows decision tables on the graph start node (for example a landing page).
+    allowStartTables?: boolean;
     line?: number;
 }
 
@@ -123,6 +139,8 @@ export interface ModelSegment {
     node: string;
     caseId: string;
     routeSteps: ModelStep[];
+    /// Nodes traversed by `routeSteps`, including the source node and `node`.
+    routeNodes?: string[];
 }
 
 export interface ModelExecution {
@@ -130,6 +148,8 @@ export interface ModelExecution {
     name: string;
     table: string;
     sourceCase: string;
+    /// Role the execution runs as: a multi-role case gets one execution per role.
+    role?: string | null;
     caseIds: string[];
     segments: ModelSegment[];
     title: string;
@@ -147,6 +167,8 @@ export interface ModelGraph {
     id: string;
     start: string;
     afterAuth: string;
+    /// Roles served by this graph; empty for a common graph.
+    roles?: string[];
     startUrl?: string;
     file?: string;
     nodes: ModelNode[];
@@ -155,10 +177,36 @@ export interface ModelGraph {
     edgeSteps?: Array<{ text: string; id: string; data?: string | null }>;
 }
 
+export interface GraphMenuStepPolicy {
+    /// Template of the synthesized menu step text; `{label}` is the node menu label.
+    text: string;
+    /// Template of the synthesized menu action key; `{node}` is the target node id.
+    id: string;
+}
+
+/// Graph assembly policy: menu step language, kind pairs, start tables, chain limit.
+export interface GraphPolicy {
+    menuStep?: GraphMenuStepPolicy;
+    /// Require a positive and a negative table on every node with tables (default: true).
+    requireKindPairs?: boolean;
+    /// Allow tables on the start node without the per-node `allow-start-tables` flag.
+    allowStartTables?: boolean;
+    /// Maximum number of scenario links in one chain (default: 2).
+    maxLinks?: number;
+}
+
+/// Options a model source receives from the project configuration.
+export interface ModelOptions {
+    graph?: GraphPolicy;
+}
+
 export interface TestModel {
     format: "states" | "text" | "legacy" | "graph";
     tables: ModelTable[];
     tc: ModelCase[];
+    /// All state graphs of the model (role graphs or a single common graph).
+    graphs?: ModelGraph[];
+    /// Kept for backward compatibility when the model has exactly one graph.
     graph?: ModelGraph;
     executions?: ModelExecution[];
 }
@@ -213,6 +261,32 @@ export interface UtrObligationConfig {
     wordNumbers?: Record<string, number>;
 }
 
+export interface UtrLintRuleConfig {
+    id: string;
+    severity: "error" | "warning";
+    /// Regular expression source tested against every sentence.
+    pattern: string;
+    flags?: string;
+    message?: string;
+}
+
+/// Rules of `atf utr-lint`: a built-in rule set plus optional regex rules.
+export interface UtrLintConfig {
+    /// Built-in rule set: `ste100` (English, default) or `ru-utr` (Russian).
+    ruleset?: "ste100" | "ru-utr";
+    /// Sentence length limit in words (default: 20 strict, 25 normal).
+    maxWords?: number;
+    /// Words treated as approved terms by the hedge rule.
+    allowedWords?: string[];
+    /// Extra regex rules appended to the selected rule set.
+    rules?: UtrLintRuleConfig[];
+}
+
+export interface UtrConfig extends UtrObligationConfig {
+    /// Rules of `atf utr-lint`.
+    lint?: UtrLintConfig;
+}
+
 export interface ModelSourceResult {
     model: TestModel;
     problems: string[];
@@ -226,6 +300,8 @@ export interface ModelSource {
         deferred: Set<string>;
         /// Extra `Data.<name>()` generators declared by `dataGenerators`.
         generators?: ReadonlySet<string>;
+        /// Project options derived from `ProjectConfig` (graph policy).
+        options?: ModelOptions;
     }) => ModelSourceResult;
 }
 
@@ -287,10 +363,12 @@ export interface ProjectConfig {
         allKeyword?: string;
         nonUiRoles?: string[];
     };
+    /// Graph assembly policy: menu step templates, kind pairs, start tables, chain limit.
+    graph?: GraphPolicy;
     runtime: ProjectRuntime;
     modelSource: ModelSource;
     app: AppCodeAdapter;
-    utr?: UtrObligationConfig;
+    utr?: UtrConfig;
     /// Additional `Data.<name>(...)` generator names (beyond the built-ins).
     dataGenerators?: readonly string[];
     llm?: {

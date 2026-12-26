@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 
-import { collectMarkdownFiles, lintText } from "../src/utr-lint.js";
+import { collectMarkdownFiles, lintText, utrLintCommand } from "../src/utr-lint.js";
+import type { ProjectConfig } from "../src/types.js";
 
 const rules = (text: string, options = {}) => lintText(text, "doc.md", options).map((item) => item.rule);
 
@@ -72,4 +73,74 @@ test("collectMarkdownFiles orders entries by code points", () => {
     writeFileSync(join(dir, "B.md"), "Text.\n", "utf8");
     writeFileSync(join(dir, "a.md"), "Text.\n", "utf8");
     assert.deepEqual(collectMarkdownFiles(dir).map((file) => basename(file)), ["B.md", "a.md"]);
+});
+
+test("ru-utr ruleset reports Russian UTR findings", () => {
+    const table = [
+        "| Code | Requirement | Role | Screen | Check |",
+        "| --- | --- | --- | --- | --- |",
+        "| `APP-UI-01` | В рамках проекта выполняется проверка; используется уникальный алгоритм. | guest | / | UI |",
+    ].join("\n");
+    const found = lintText(table, "doc.md", { ruleset: "ru-utr" });
+    const ids = found.map((item) => item.rule);
+    assert.ok(ids.includes("RU-02"));
+    assert.ok(ids.includes("RU-03"));
+    assert.ok(ids.includes("RU-04"));
+    assert.ok(ids.includes("RU-08"));
+    assert.ok(!ids.some((id) => id.startsWith("STE-")));
+    const clean = [
+        "| Code | Requirement | Role | Screen | Check |",
+        "| --- | --- | --- | --- | --- |",
+        "| `APP-UI-02` | Пользователь открывает список заказов. | guest | / | UI |",
+    ].join("\n");
+    assert.deepEqual(lintText(clean, "doc.md", { ruleset: "ru-utr" }), []);
+});
+
+test("custom regex rules from options are applied and keep their severity", () => {
+    const found = lintText("The user clicks the forbidden button.", "doc.md", {
+        rules: [{ id: "CUSTOM-01", severity: "error", pattern: "forbidden", message: "do not use forbidden" }],
+    });
+    const hit = found.find((item) => item.rule === "CUSTOM-01");
+    assert.ok(hit);
+    assert.equal(hit!.severity, "error");
+    assert.equal(hit!.message, "do not use forbidden");
+});
+
+test("utrLintCommand reads the rule set and rules from config.utr.lint", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atf-lint-config-"));
+    writeFileSync(
+        join(dir, "req.md"),
+        "| Code | Requirement | Role | Screen | Check |\n| --- | --- | --- | --- | --- |\n| `APP-UI-01` | В рамках проекта пользователь открывает список заказов. | guest | / | UI |\n",
+        "utf8",
+    );
+    const base = { paths: { requirementsDir: dir, root: dir } } as unknown as ProjectConfig;
+    const log = console.log;
+    const error = console.error;
+    console.log = () => {};
+    console.error = () => {};
+    try {
+        assert.equal(utrLintCommand({ ...base, utr: {} } as ProjectConfig, ["--warnings-as-errors"]), 0);
+        assert.equal(
+            utrLintCommand({ ...base, utr: { lint: { ruleset: "ru-utr" } } } as ProjectConfig, ["--warnings-as-errors"]),
+            1,
+        );
+        assert.equal(
+            utrLintCommand(
+                {
+                    ...base,
+                    utr: {
+                        lint: {
+                            ruleset: "ru-utr",
+                            rules: [{ id: "CUSTOM-02", severity: "error", pattern: "заказов", message: "custom rule" }],
+                        },
+                    },
+                } as ProjectConfig,
+                [],
+            ),
+            1,
+        );
+    } finally {
+        console.log = log;
+        console.error = error;
+    }
 });

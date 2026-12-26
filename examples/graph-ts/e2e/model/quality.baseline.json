@@ -1,0 +1,10 @@
+{
+  "note": "Зафиксированный уровень качества (ratchet): регрессия относительно него проваливает atf check.",
+  "completeness": {
+    "automatedFull": 11,
+    "obligationsUncovered": 0
+  },
+  "optimal": {
+    "redundant": 0
+  }
+}
