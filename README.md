@@ -74,7 +74,7 @@ The framework core intentionally minimizes dependencies so that verification is 
 
 ## Status
 
-Current release: `0.4.0` (`0.4.x`, pre-1.0). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.4.0`.
+Current release: `0.5.0` (`0.5.x`, pre-1.0). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.5.0`.
 
 ## Install
 
@@ -86,7 +86,7 @@ npx atf --help
 Or install directly from the repository tag:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.4.0"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.5.0"
 ```
 
 Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). The generated TypeScript specs import `@playwright/test` and `allure-js-commons`; `@playwright/test` is installed by the host project, and `allure-js-commons` is declared as an optional peer dependency (`>=3.0.0`):
@@ -340,7 +340,7 @@ pip install "ai-autotest-framework[runtime]"
 # or, from a checkout:
 pip install -e ".[runtime,dev]"
 # or, from the repository tag:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.4.0"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.5.0"
 ```
 
 The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, `allure-pytest`, and `pytest-subtests` (for chained scenarios), plus `playwright`; the `runtime` extra installs all of them. Install Playwright browsers separately with `python -m playwright install chromium`.

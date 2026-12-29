@@ -74,7 +74,7 @@
 
 ## Состояние
 
-Текущий релиз: `0.4.0` (`0.4.x`, до 1.0). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; этот выпуск можно установить с GitHub-тега `v0.4.0`.
+Текущий релиз: `0.5.0` (`0.5.x`, до 1.0). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; этот выпуск можно установить с GitHub-тега `v0.5.0`.
 
 ## Установка
 
@@ -86,7 +86,7 @@ npx atf --help
 Либо напрямую из репозитория по тегу:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.4.0"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.5.0"
 ```
 
 Требования: Node.js 22.6 или новее, TypeScript 5.9 (ставится как зависимость). Сгенерированные TypeScript-спеки импортируют `@playwright/test` и `allure-js-commons`; `@playwright/test` ставится в проекте, а `allure-js-commons` объявлен необязательной peer-зависимостью (`>=3.0.0`):
@@ -435,7 +435,7 @@ pip install "ai-autotest-framework[runtime]"
 # или из локальной копии:
 pip install -e ".[runtime,dev]"
 # или из репозитория по тегу:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.4.0"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.5.0"
 ```
 
 Ядро фреймворка не имеет runtime-зависимостей. Сгенерированным Python-спекам нужны `pytest`, `pytest-playwright`, `allure-pytest` и `pytest-subtests` (для цепочек сценариев), а также `playwright` — всё это ставит extra `runtime`. Браузеры Playwright нужно установить отдельно: `python -m playwright install chromium`.
