@@ -16,11 +16,11 @@ export class NotImplemented extends Error {
 export interface CaseStepData {
     text: string;
     id?: string;
-    data?: string | null;
+    data?: unknown;
     expects: Array<{
         text: string;
         id?: string;
-        data?: string | null;
+        data?: unknown;
     }>;
 }
 
@@ -53,7 +53,103 @@ export interface RunCaseContext {
     checks: Map<string, StepBody>;
     page?: unknown;
     step?: (name: string, body: () => Promise<void> | void) => Promise<void> | void;
+    build?: unknown;
+    api?: unknown;
+    softAssert?: (build: string, cond: unknown, options?: Record<string, unknown>) => unknown;
+    knownBug?: (build: string, bugs: unknown, options?: Record<string, unknown>) => unknown;
     [key: string]: unknown;
+}
+
+/// LIFO cleanup registry used by one case/chain. Page functions call
+/// `trackCleanup(ctx, callback)`; `runCase`/`runChain` invoke callbacks after
+/// the last step even when a step failed.
+export class ResourceTracker {
+    private callbacks: Array<() => unknown> = [];
+
+    track(callback: () => unknown): () => unknown {
+        this.callbacks.push(callback);
+        return callback;
+    }
+
+    count(): number {
+        return this.callbacks.length;
+    }
+
+    async cleanup(): Promise<void> {
+        const callbacks = this.callbacks.reverse();
+        this.callbacks = [];
+        const errors: unknown[] = [];
+        for (const callback of callbacks) {
+            try {
+                await callback();
+            } catch (error) {
+                errors.push(error);
+            }
+        }
+        for (const error of errors) {
+            console.warn("ATF cleanup callback failed:", error);
+        }
+    }
+}
+
+export function trackCleanup(ctx: Record<string, unknown>, callback: () => unknown): () => unknown {
+    let tracker = ctx._resources as ResourceTracker | undefined;
+    if (!(tracker instanceof ResourceTracker)) {
+        tracker = new ResourceTracker();
+        ctx._resources = tracker;
+    }
+    return tracker.track(callback);
+}
+
+/// Poll a predicate until it returns a truthy value.
+export async function waitUntil<T>(
+    predicate: () => T | Promise<T>,
+    options: { timeout?: number; interval?: number; msg?: string } = {},
+): Promise<T> {
+    const timeout = options.timeout ?? 10;
+    const interval = options.interval ?? 0.2;
+    const deadline = Date.now() + timeout * 1000;
+    let lastError: unknown = null;
+    for (;;) {
+        try {
+            const value = await predicate();
+            if (value) return value;
+            lastError = null;
+        } catch (error) {
+            lastError = error;
+        }
+        if (Date.now() >= deadline) {
+            const detail = lastError !== null ? ` (last error: ${String(lastError)})` : "";
+            throw new Error(options.msg || `condition was not met within ${timeout}s${detail}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, interval * 1000));
+    }
+}
+
+async function runStep(
+    step: RunCaseContext["step"],
+    name: string,
+    body: () => Promise<void> | void,
+): Promise<void> {
+    if (step) {
+        await step(name, body);
+        return;
+    }
+    await body();
+}
+
+function buildPageContext(context: RunCaseContext): { page: any; [key: string]: unknown } {
+    const { actions: _actions, checks: _checks, step: _step, softAssert, knownBug, ...rest } = context;
+    const pageContext: { page: any; [key: string]: unknown } = { ...rest, page: context.page };
+    if (softAssert) {
+        pageContext.softAssert = (cond: unknown, options: Record<string, unknown> = {}) =>
+            softAssert(String(context.build ?? ""), cond, options);
+    }
+    if (knownBug) {
+        pageContext.knownBug = (bugs: unknown, options: Record<string, unknown> = {}) =>
+            knownBug(String(context.build ?? ""), bugs, options);
+    }
+    return pageContext;
 }
 
 /// Run one generated case. Actions and checks are executed in order; when
@@ -64,57 +160,148 @@ export interface RunCaseContext {
 /// is forwarded to the Page functions, so role, base and table fixtures are
 /// available as `ctx.<fixture>` (parity with the Python runtime).
 export async function runCase(data: CaseData, context: RunCaseContext): Promise<void> {
-    const { actions, checks, step, ...rest } = context;
-    const pageContext = { ...rest, page: context.page };
-    const runStep = async (name: string, body: () => Promise<void> | void): Promise<void> => {
-        if (step) {
-            await step(name, body);
-            return;
-        }
-        await body();
-    };
-
-    for (const modelStep of data.steps ?? []) {
-        const key = modelStep.id ?? slug(modelStep.text);
-        const action = actions.get(key);
-        if (!action) throw new NotImplemented(key);
-        await runStep(modelStep.text, async () => {
-            await action(pageContext, modelStep.data);
-        });
-        for (const expectation of modelStep.expects ?? []) {
-            const checkKey = expectation.id ?? slug(expectation.text);
-            const check = checks.get(checkKey);
-            if (!check) throw new NotImplemented(checkKey);
-            await runStep(expectation.text, async () => {
-                await check(pageContext, expectation.data ?? null);
+    const { actions, checks } = context;
+    const pageContext = buildPageContext(context);
+    const resources = new ResourceTracker();
+    pageContext._resources = resources;
+    try {
+        for (const modelStep of data.steps ?? []) {
+            const key = modelStep.id ?? slug(modelStep.text);
+            const action = actions.get(key);
+            if (!action) throw new NotImplemented(key);
+            await runStep(context.step, modelStep.text, async () => {
+                await action(pageContext, modelStep.data);
             });
+            for (const expectation of modelStep.expects ?? []) {
+                const checkKey = expectation.id ?? slug(expectation.text);
+                const check = checks.get(checkKey);
+                if (!check) throw new NotImplemented(checkKey);
+                await runStep(context.step, expectation.text, async () => {
+                    await check(pageContext, expectation.data ?? null);
+                });
+            }
         }
+    } finally {
+        await resources.cleanup();
     }
 }
 
-
 /// Run a graph e2e chain: route + branch segments in order.
-/// Each segment is wrapped in its own step so a failed branch does not hide the
-/// next linked scenario from the report.
+/// A failed segment is isolated: remaining segments still run, and an aggregate
+/// error is thrown at the end so the chain cannot look green by accident.
 export async function runChain(data: CaseChainData, context: RunCaseContext): Promise<void> {
-    const { step } = context;
-    const runInStep = async (name: string, body: () => Promise<void> | void): Promise<void> => {
-        if (step) {
-            await step(name, body);
-            return;
-        }
-        await body();
-    };
-    for (const segment of data.segments ?? []) {
-        await runInStep(segment.name || "segment", async () => {
-            const segmentContext: RunCaseContext = {
-                ...context,
-                ...(segment.context ?? {}),
-                ...(segment.page !== undefined ? { page: segment.page } : {}),
-                actions: segment.actions ?? context.actions,
-                checks: segment.checks ?? context.checks,
+    const failures: Array<{ name: string; error: unknown }> = [];
+    const resources = new ResourceTracker();
+    const baseContext = buildPageContext(context);
+    baseContext._resources = resources;
+    try {
+        for (const segment of data.segments ?? []) {
+            const name = segment.name || "segment";
+            const runSegment = async () => {
+                const segmentContext: { page: any; [key: string]: unknown } = {
+                    ...baseContext,
+                    ...(segment.context ?? {}),
+                    ...(segment.page !== undefined ? { page: segment.page } : { page: baseContext.page }),
+                    _resources: resources,
+                };
+                const actions = segment.actions ?? context.actions;
+                const checks = segment.checks ?? context.checks;
+                for (const modelStep of segment.steps ?? []) {
+                    const key = modelStep.id ?? slug(modelStep.text);
+                    const action = actions.get(key);
+                    if (!action) throw new NotImplemented(key);
+                    await runStep(context.step, modelStep.text, async () => {
+                        await action(segmentContext, modelStep.data);
+                    });
+                    for (const expectation of modelStep.expects ?? []) {
+                        const checkKey = expectation.id ?? slug(expectation.text);
+                        const check = checks.get(checkKey);
+                        if (!check) throw new NotImplemented(checkKey);
+                        await runStep(context.step, expectation.text, async () => {
+                            await check(segmentContext, expectation.data ?? null);
+                        });
+                    }
+                }
             };
-            await runCase({ steps: segment.steps }, segmentContext);
-        });
+            try {
+                await runStep(context.step, name, runSegment);
+            } catch (error) {
+                failures.push({ name, error });
+            }
+        }
+        if (failures.length) {
+            const details = failures
+                .map(({ name, error }) => `${name}: ${error instanceof Error ? error.name : "Error"}: ${String(error)}`)
+                .join("; ");
+            throw new Error(`chain segment(s) failed (${failures.length}): ${details}`);
+        }
+    } finally {
+        await resources.cleanup();
     }
+}
+
+function contextPage(ctx: Record<string, unknown>): any {
+    return ctx.page ?? (ctx as any).page;
+}
+
+export async function graphOpenMenu(
+    ctx: Record<string, unknown>,
+    label: string,
+    options: { waitMs?: number; collapse?: string } = {},
+): Promise<void> {
+    const page = contextPage(ctx);
+    const waitMs = options.waitMs ?? 300;
+    const collapse = options.collapse ?? "Collapse";
+    const link = page.getByRole("link", { name: label, exact: true });
+    if (!(await link.isVisible())) {
+        const toggle = page.getByRole("button", { name: collapse });
+        if ((await toggle.count()) && (await toggle.isVisible())) {
+            await toggle.click();
+            if (waitMs) await page.waitForTimeout(waitMs);
+        }
+    }
+    try {
+        await link.click({ force: true, noWaitAfter: true, timeout: 5000 });
+    } catch {
+        let href: string | null = null;
+        try {
+            href = await link.getAttribute("href");
+        } catch {
+            href = null;
+        }
+        if (href) {
+            await page.goto(href, { waitUntil: "domcontentloaded" });
+        } else {
+            await link.evaluate((el: { click: () => void }) => el.click());
+        }
+    }
+    if (waitMs) await page.waitForTimeout(waitMs);
+}
+
+export async function graphOpenPage(ctx: Record<string, unknown>, url: string): Promise<void> {
+    const page = contextPage(ctx);
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+}
+
+export async function graphExpectPage(
+    ctx: Record<string, unknown>,
+    pattern: string,
+    options: { timeout?: number } = {},
+): Promise<void> {
+    const page = contextPage(ctx);
+    const regex = new RegExp(pattern);
+    const timeout = options.timeout ?? 10;
+    if (typeof page.waitForURL === "function") {
+        try {
+            await page.waitForURL(regex, { timeout: timeout * 1000 });
+            return;
+        } catch {
+            // fall through to waitUntil for a clear message
+        }
+    }
+    const currentUrl = () => (typeof page.url === "function" ? page.url() : String(page.url ?? ""));
+    await waitUntil(() => regex.test(currentUrl()), {
+        timeout,
+        msg: `URL does not match ${pattern}`,
+    });
 }

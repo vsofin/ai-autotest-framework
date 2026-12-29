@@ -201,6 +201,58 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
     if (!Array.isArray(runtime.baseFixtures) || runtime.baseFixtures.some((f) => typeof f !== "string")) {
         throw new Error(`${where("runtime.baseFixtures")} must be an array of fixture names`);
     }
+    for (const key of ["buildFixture", "apiFixture"] as const) {
+        const value = runtime[key];
+        if (value !== undefined && (typeof value !== "string" || !value.trim())) {
+            throw new Error(`${where(`runtime.${key}`)} must be a non-empty string`);
+        }
+    }
+    if (runtime.assertions !== undefined) {
+        const assertions = runtime.assertions;
+        if (!assertions || typeof assertions !== "object" || Array.isArray(assertions)) {
+            throw new Error(`${where("runtime.assertions")} must be an object`);
+        }
+        for (const key of ["softAssert", "knownBug"] as const) {
+            const entry = assertions[key];
+            if (
+                entry !== undefined &&
+                (!entry ||
+                    typeof entry !== "object" ||
+                    typeof entry.from !== "string" ||
+                    !entry.from.trim() ||
+                    typeof entry.fn !== "string" ||
+                    !entry.fn.trim())
+            ) {
+                throw new Error(`${where(`runtime.assertions.${key}`)} must provide non-empty { from, fn }`);
+            }
+        }
+    }
+    if (runtime.graphNavigation !== undefined && runtime.graphNavigation !== false) {
+        const nav = runtime.graphNavigation;
+        if (!nav || typeof nav !== "object" || Array.isArray(nav)) {
+            throw new Error(`${where("runtime.graphNavigation")} must be an object or false`);
+        }
+        if (
+            nav.menuWaitMs !== undefined &&
+            (!Number.isInteger(nav.menuWaitMs) || nav.menuWaitMs < 0)
+        ) {
+            throw new Error(`${where("runtime.graphNavigation.menuWaitMs")} must be a non-negative integer`);
+        }
+        if (nav.collapseButton !== undefined && (typeof nav.collapseButton !== "string" || !nav.collapseButton.trim())) {
+            throw new Error(`${where("runtime.graphNavigation.collapseButton")} must be a non-empty string`);
+        }
+        if (nav.urlAliases !== undefined) {
+            if (!nav.urlAliases || typeof nav.urlAliases !== "object" || Array.isArray(nav.urlAliases)) {
+                throw new Error(`${where("runtime.graphNavigation.urlAliases")} must be an object`);
+            }
+            for (const [nodeId, value] of Object.entries(nav.urlAliases)) {
+                const patterns = typeof value === "string" ? [value] : value;
+                if (!Array.isArray(patterns) || patterns.some((item) => typeof item !== "string" || !item)) {
+                    throw new Error(`${where(`runtime.graphNavigation.urlAliases.${nodeId}`)} must be a string or string array`);
+                }
+            }
+        }
+    }
     if (!config.modelSource || typeof config.modelSource.load !== "function") {
         throw new Error(`${where("modelSource")} must provide load()`);
     }

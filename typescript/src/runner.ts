@@ -205,7 +205,7 @@ export function runCoreCheck(
     const warnings: string[] = [];
 
     const catalog = readEpicCatalog(config.paths.requirementsIndex);
-    const requirements = readRequirements(config.paths.requirementsDir, { catalog });
+    const requirements = readRequirements(config.paths.requirementsDir, { catalog, problems });
     const deferred = readDeferred(config.paths.deferred);
     const retired = readRetired(config.paths.retired);
     const known = readKnown(config.paths.knownIssues);

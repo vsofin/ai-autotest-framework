@@ -11,8 +11,9 @@ import calendar
 import os
 import secrets
 import string
+import uuid as _uuid
 
-GENERATORS = {"text", "digits", "email", "int", "oneOf", "date", "env"}
+GENERATORS = {"text", "digits", "email", "int", "oneOf", "date", "env", "uuid", "unique"}
 
 _LETTERS = string.ascii_lowercase
 _DIGITS = string.digits
@@ -82,6 +83,15 @@ class DataGenerators:
             char if char.isalnum() and char.isascii() else "_" for char in str(name).strip().upper()
         )
         return os.environ.get(key, fallback)
+
+    def uuid(self) -> str:
+        """Random UUID string for unique identifiers."""
+        return str(_uuid.uuid4())
+
+    def unique(self, prefix: str = "e2e") -> str:
+        """Unique resource name with a prefix: ``default/hm-<hex>``."""
+        base = str(prefix).strip() or "e2e"
+        return f"{base}-{secrets.token_hex(4)}"
 
 
 def create_data(options: dict | None = None, email_domain: str | None = None) -> DataGenerators:

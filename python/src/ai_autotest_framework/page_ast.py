@@ -17,7 +17,7 @@ PageEntryInfo = dict[str, Any]
 PageAnalysis = dict[str, Any]
 
 _PAGE_TESTID_HELPERS = {"test_id", "click_test_id", "expect_text", "expect_count", "expect_visible"}
-_KNOWN_ASSERTION_HELPERS = {"expect_text", "expect_count", "expect_visible"}
+_KNOWN_ASSERTION_HELPERS = {"expect_text", "expect_count", "expect_visible", "graph_expect_page"}
 _TRIVIAL_EXPECT_MATCHERS = {"to_be_truthy", "to_be_defined"}
 _NEGATED_TRIVIAL_MATCHERS = {"to_be_null", "to_be_none", "to_be_undefined", "to_be_falsy"}
 _EQUALITY_MATCHERS = {"to_be", "to_equal", "to_strict_equal"}
@@ -166,6 +166,25 @@ class _BodyInspector(ast.NodeVisitor):
                 self.test_ids.add(match.group(1))
 
 
+def _function_contract(node: ast.AST) -> dict[str, bool]:
+    args = getattr(node, "args", None)
+    if not isinstance(args, ast.arguments):
+        return {"acceptsData": False, "requiresData": False}
+    positional = [*getattr(args, "posonlyargs", []), *args.args]
+    required_pos = max(0, len(positional) - len(args.defaults))
+    kwonly = list(getattr(args, "kwonlyargs", []))
+    kw_defaults = list(getattr(args, "kw_defaults", []))
+    required_kw = {arg.arg for arg, default in zip(kwonly, kw_defaults) if default is None}
+    accepts = (
+        len(positional) >= 2
+        or "data" in {arg.arg for arg in kwonly}
+        or args.vararg is not None
+        or args.kwarg is not None
+    )
+    requires = required_pos >= 2 or "data" in required_kw
+    return {"acceptsData": accepts, "requiresData": requires}
+
+
 def _inspect_node(node: ast.AST | None) -> dict[str, Any]:
     inspector = _BodyInspector()
     if node is not None:
@@ -265,6 +284,7 @@ def analyze_page_object(source_text: str) -> PageAnalysis:
         helpers[func.name] = {
             "direct_assertions": info["direct_assertions"],
             "called_identifiers": info["called_identifiers"],
+            **_function_contract(func),
         }
         test_ids.update(info["test_ids"])
 
@@ -289,8 +309,9 @@ def analyze_page_object(source_text: str) -> PageAnalysis:
 
     def register(kind: str, key: str, body_node: ast.AST, source_node: ast.AST) -> None:
         segment = ast.get_source_segment(source_text, source_node) or ""
+        contract = _function_contract(body_node if isinstance(body_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) else source_node)
         if _contains_not_implemented(body_node):
-            entry = {"status": "stub", "assertions": 0, "body": segment}
+            entry = {"status": "stub", "assertions": 0, "body": segment, **contract}
             (actions if kind == "action" else checks)[key] = entry
             return
         info = _inspect_node(body_node)
@@ -299,12 +320,13 @@ def analyze_page_object(source_text: str) -> PageAnalysis:
         for callee in info["called_identifiers"]:
             assertions += helper_assertions(callee)
         if kind == "action":
-            actions[key] = {"status": "implemented", "assertions": assertions, "body": segment}
+            actions[key] = {"status": "implemented", "assertions": assertions, "body": segment, **contract}
         else:
             checks[key] = {
                 "status": "implemented" if assertions > 0 else "weak",
                 "assertions": assertions,
                 "body": segment,
+                **contract,
             }
 
     for statement in _module_and_class_statements(tree.body):
@@ -329,17 +351,23 @@ def analyze_page_object(source_text: str) -> PageAnalysis:
                 assertions = info["direct_assertions"]
                 for callee in info["called_identifiers"]:
                     assertions += helper_assertions(callee)
+                contract = {
+                    "acceptsData": info.get("acceptsData", False),
+                    "requiresData": info.get("requiresData", False),
+                }
                 if kind == "action":
                     actions[key] = {
                         "status": "implemented",
                         "assertions": assertions,
                         "body": ast.get_source_segment(source_text, statement) or "",
+                        **contract,
                     }
                 else:
                     checks[key] = {
                         "status": "implemented" if assertions > 0 else "weak",
                         "assertions": assertions,
                         "body": ast.get_source_segment(source_text, statement) or "",
+                        **contract,
                     }
 
     return {"actions": actions, "checks": checks, "testIds": test_ids}

@@ -13,7 +13,7 @@ The repository ships two implementations of the same contract:
 Both share the Markdown requirements format, the `*.model.md` DSL, the
 state-graph `*.graph.md` format, the JSON artifacts, and all CLI commands
 (`parse`, `generate`, `verify`, `diff`, `check`, `coverage`, `completeness`,
-`optimal`, `traceability`, `manifest`, `results`, `utr-lint`).
+`optimal`, `traceability`, `manifest`, `results`, `utr-lint`, `code-lint`).
 
 Repository layout: `typescript/src` + `typescript/tests` for the TypeScript
 port, `python/src/ai_autotest_framework` + `python/tests` for the Python port.
@@ -75,6 +75,18 @@ config = define_config(
         "tableFixtures": {"services": ["service_entry"]},   # per-table extra fixtures
         "pytestMarker": "vadc_gui",                         # module-level pytest marker(s)
         "tableMarkers": {"auth.logout": ["serial"]},        # markers for one table
+        # Optional: booted DUT build and authenticated API client in PageContext.
+        "buildFixture": "dut_build",         # generated specs pass ctx.build
+        "apiFixture": "vadc_api",            # generated specs pass ctx.api
+        "assertions": {
+            "softAssert": {"from": "proj.asserts", "fn": "soft_assert"},
+            "knownBug": {"from": "proj.asserts", "fn": "known_bug"},
+        },
+        "graphNavigation": {
+            "menuWaitMs": 300,
+            "collapseButton": "Collapse",
+            "urlAliases": {"dashboard": ["/", "/dashboard"]},
+        },
     },
     app={
         "extractRoutes": lambda: ["/login", "/dashboard"],
@@ -127,7 +139,20 @@ Page Objects, so migration can be incremental. `atf parse`, `generate`, `verify`
 and `completeness` support both table kinds.
 
 Runtime helpers (`ai_autotest_framework.runtime`): `define_page`, `run_case`,
-`run_chain`, `open_page`, `Data`, `key_of`, `slug`, `transliterate`.
+`run_chain`, `open_page`, `graph_open_menu`, `graph_open_page`,
+`graph_expect_page`, `ResourceTracker`, `Data`, `key_of`, `slug`,
+`transliterate`.
+
+`PageContext` also exposes `ctx.build` / `ctx.api` (when `buildFixture` /
+`apiFixture` are configured), `ctx.soft_assert(...)`, `ctx.known_bug(...)`,
+`ctx.wait_until(...)`, and `ctx.track_cleanup(callback)`. Registered cleanup
+callbacks run in LIFO order after `run_case` / `run_chain`, even on failure.
+Structured step data can be a JSON object or array (`| {"timeout": 10}`); the
+built-in generators include `Data.uuid()` and `Data.unique("prefix")`.
+`runtime.graphNavigation` generates standard `open-menu-*`, `open-page-*` and
+`page-*-opened` functions for the graph Page Object from node `url` / `menu`
+metadata. `atf code-lint` checks Page Objects for fixed sleeps and label-only
+literal checks.
 
 ### Graph policy, role matrix and lint rules in Python
 

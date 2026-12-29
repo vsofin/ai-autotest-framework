@@ -73,7 +73,9 @@ export function readRequirementDocuments(
             let title = entry.name.replace(/\.md$/, "");
             let section = "";
             let inFence = false;
+            let lineNumber = 0;
             for (const line of markdown.split(/\r?\n/)) {
+                lineNumber += 1;
                 if (/^\s*(?:```|~~~)/.test(line)) {
                     inFence = !inFence;
                     continue;
@@ -110,6 +112,7 @@ export function readRequirementDocuments(
                     visibility: cells[5] ? cells[5].replace(/`/g, "") : undefined,
                     file,
                     section,
+                    line: lineNumber,
                 });
             }
             if (!requirements.length) continue;
@@ -132,11 +135,19 @@ export function readRequirementDocuments(
 /// Read the flat requirements map `Map<code, RequirementRecord>`.
 export function readRequirements(
     dir: string,
-    { catalog }: { catalog?: EpicCatalog } = {},
+    { catalog, problems }: { catalog?: EpicCatalog; problems?: string[] } = {},
 ): Map<string, RequirementRecord> {
     const map = new Map<string, RequirementRecord>();
     for (const doc of readRequirementDocuments(dir, { catalog })) {
-        for (const req of doc.requirements) map.set(req.code, req);
+        for (const req of doc.requirements) {
+            const previous = map.get(req.code);
+            if (previous && problems) {
+                problems.push(
+                    `${req.code}: duplicate requirement declared in ${previous.file}:${previous.line ?? "?"} and ${req.file}:${req.line ?? "?"}`,
+                );
+            }
+            map.set(req.code, req);
+        }
     }
     return map;
 }

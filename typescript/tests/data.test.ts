@@ -92,16 +92,22 @@ test("runtime entry exposes explicit runtime exports without parser/AST dependen
         "Data",
         "GENERATORS",
         "NotImplemented",
+        "ResourceTracker",
         "createData",
         "definePage",
         "diffLine",
+        "graphExpectPage",
+        "graphOpenMenu",
+        "graphOpenPage",
         "keyOf",
         "normalizeEol",
         "runCase",
         "runChain",
         "sameText",
         "slug",
+        "trackCleanup",
         "transliterate",
+        "waitUntil",
     ]);
 
     for (const rel of ["../src/runtime.ts", "../src/step.ts", "../src/keys.ts", "../src/data.ts", "../src/text.ts"]) {

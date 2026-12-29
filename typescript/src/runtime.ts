@@ -10,8 +10,14 @@ export { Data, GENERATORS, createData, type DataOptions } from "./data.js";
 export { normalizeEol, sameText, diffLine } from "./text.js";
 export {
     NotImplemented,
+    ResourceTracker,
+    graphExpectPage,
+    graphOpenMenu,
+    graphOpenPage,
     runCase,
     runChain,
+    trackCleanup,
+    waitUntil,
     type CaseChainData,
     type CaseData,
     type CaseSegmentData,

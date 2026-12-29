@@ -33,7 +33,7 @@ def _snake_to_camel(name: str) -> str:
     return head + "".join(part[:1].upper() + part[1:] for part in tail)
 
 
-_USER_KEYED_MAPS = {"tableFixtures", "tableMarkers"}
+_USER_KEYED_MAPS = {"tableFixtures", "tableMarkers", "urlAliases"}
 
 
 def _preserve_keys(value: Any) -> Any:
@@ -215,6 +215,51 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
     for role in config["roles"]:
         if not isinstance(role, dict) or not role.get("fixture"):
             raise ValueError(f"{where('roles')} entries must provide fixture")
+    runtime_cfg = config.get("runtime")
+    if runtime_cfg is not None:
+        if not isinstance(runtime_cfg, dict):
+            raise ValueError(f'{where("runtime")} must be an object')
+        for key in ("buildFixture", "apiFixture"):
+            value = runtime_cfg.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f'{where(f"runtime.{key}")} must be a non-empty string')
+        assertions = runtime_cfg.get("assertions")
+        if assertions is not None:
+            if not isinstance(assertions, dict):
+                raise ValueError(f'{where("runtime.assertions")} must be an object')
+            for key in ("softAssert", "knownBug"):
+                entry = assertions.get(key)
+                if entry is None:
+                    continue
+                if (
+                    not isinstance(entry, dict)
+                    or not isinstance(entry.get("from"), str)
+                    or not entry["from"].strip()
+                    or not isinstance(entry.get("fn"), str)
+                    or not entry["fn"].strip()
+                ):
+                    raise ValueError(f'{where(f"runtime.assertions.{key}")} must provide non-empty {{ from, fn }}')
+        nav = runtime_cfg.get("graphNavigation")
+        if nav is not None:
+            if not isinstance(nav, dict):
+                raise ValueError(f'{where("runtime.graphNavigation")} must be an object')
+            wait_ms = nav.get("menuWaitMs")
+            if wait_ms is not None and (not isinstance(wait_ms, int) or isinstance(wait_ms, bool) or wait_ms < 0):
+                raise ValueError(f'{where("runtime.graphNavigation.menuWaitMs")} must be a non-negative integer')
+            collapse = nav.get("collapseButton")
+            if collapse is not None and (not isinstance(collapse, str) or not collapse.strip()):
+                raise ValueError(f'{where("runtime.graphNavigation.collapseButton")} must be a non-empty string')
+            aliases = nav.get("urlAliases")
+            if aliases is not None:
+                if not isinstance(aliases, dict):
+                    raise ValueError(f'{where("runtime.graphNavigation.urlAliases")} must be an object')
+                for node_id, patterns in aliases.items():
+                    if isinstance(patterns, str):
+                        patterns = [patterns]
+                    if not isinstance(patterns, list) or any(not isinstance(item, str) or not item for item in patterns):
+                        raise ValueError(
+                            f'{where(f"runtime.graphNavigation.urlAliases.{node_id}")} must be a string or array of strings'
+                        )
     graph_policy = config.get("graph")
     if graph_policy is not None:
         if not isinstance(graph_policy, dict):

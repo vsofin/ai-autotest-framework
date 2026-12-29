@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from .cli_options import parse_cli_options
+from .code_lint import code_lint_command
 from .codegen import verify_generated_files, write_generated_files
 from .completeness import completeness_command
 from .config import load_config
@@ -37,6 +38,7 @@ COMMANDS = (
     "manifest",
     "results",
     "utr-lint",
+    "code-lint",
 )
 
 HELP = """AI Test Framework (atf) — Python CLI
@@ -61,6 +63,7 @@ Commands:
   manifest      Build the requirements and cases manifest
   results       Build the latest run manifest from Allure results
   utr-lint      Check requirement text against Simplified Technical English
+  code-lint     Check Page Object code for fixed sleeps and weak literal checks
 
 Global options:
   --config=path   Project configuration file (default: atf.config.py)
@@ -237,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
             return results_command(config, rest)
         if command == "utr-lint":
             return utr_lint_command(config, rest)
+        if command == "code-lint":
+            return code_lint_command(config, rest)
         return 2
     except Exception as error:
         print(str(error), file=sys.stderr)

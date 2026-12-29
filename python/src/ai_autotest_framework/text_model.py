@@ -35,8 +35,10 @@ EXPLICIT_ID_RE = re.compile(r"\s+#([a-z][a-z0-9_-]*)$")
 TRAILING_REQS_RE = re.compile(r"\s+\[([^\]]+)\]$")
 
 
-def is_data_call(text: str | None) -> bool:
-    return bool(DATA_CALL_RE.match(str(text or "").strip()))
+def is_data_call(text: Any) -> bool:
+    if not isinstance(text, str):
+        return False
+    return bool(DATA_CALL_RE.match(text.strip()))
 
 
 def _data_call_name(text: str) -> str | None:
@@ -49,10 +51,20 @@ def _parse_data_token(
     where: str,
     problems: list[str],
     generators: set[str] | frozenset[str] = GENERATORS,
-) -> str | None:
+) -> Any:
     trimmed = raw.strip()
     if not trimmed:
         return None
+    if trimmed.startswith(("{", "[")):
+        try:
+            parsed = json.loads(trimmed)
+        except ValueError:
+            problems.append(f"{where}: invalid structured data {trimmed}")
+            return trimmed
+        if isinstance(parsed, (dict, list)):
+            return parsed
+        problems.append(f"{where}: structured data must be an object or array")
+        return trimmed
     if trimmed.startswith('"'):
         try:
             parsed = json.loads(trimmed)
@@ -69,8 +81,10 @@ def _parse_data_token(
     return trimmed
 
 
-def _format_data_token(data: str) -> str:
-    return data.strip() if is_data_call(data) else json.dumps(data, ensure_ascii=False)
+def _format_data_token(data: Any) -> str:
+    if isinstance(data, str):
+        return data.strip() if is_data_call(data) else json.dumps(data, ensure_ascii=False)
+    return json.dumps(data, ensure_ascii=False)
 
 
 def _split_data_suffix(line: str) -> tuple[str, str | None]:

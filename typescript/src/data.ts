@@ -9,10 +9,10 @@
 //
 // Generators are fast and offline; data from one run does not collide.
 
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 
 /// Generator names known to the Test Data model.
-export const GENERATORS = new Set(["text", "digits", "email", "int", "oneOf", "date", "env"]);
+export const GENERATORS = new Set(["text", "digits", "email", "int", "oneOf", "date", "env", "uuid", "unique"]);
 
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const DIGITS = "0123456789";
@@ -96,6 +96,17 @@ export function createData(options?: DataOptions) {
         env(name: string, fallback: string) {
             const key = `E2E_DATA_${String(name).trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
             return process.env[key] ?? fallback;
+        },
+
+        /// Random UUID string for unique identifiers.
+        uuid() {
+            return randomUUID();
+        },
+
+        /// Unique resource name with a prefix: `default/hm-<hex>`.
+        unique(prefix = "e2e") {
+            const base = String(prefix).trim() || "e2e";
+            return `${base}-${randomBytes(4).toString("hex")}`;
         },
     };
 }
