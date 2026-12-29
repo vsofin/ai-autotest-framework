@@ -19,6 +19,7 @@ from .app_source import (
 )
 from .baseline import check_ratchet, read_baseline, update_baseline
 from .cli_options import option_flag, option_string, parse_cli_options
+from .code_lint import analyze_code, code_lint_command, format_findings
 from .codegen import (
     declared_page_keys,
     expected_graph_keys,
@@ -184,6 +185,7 @@ __all__ = [
     "REQUIREMENT_CODE",
     "__version__",
     "analyze_completeness",
+    "analyze_code",
     "analyze_core_optimal",
     "analyze_coverage",
     "analyze_optimal",
@@ -202,6 +204,7 @@ __all__ = [
     "collect_completeness",
     "collect_coverage",
     "collect_markdown_files",
+    "code_lint_command",
     "collect_traceability",
     "completeness_command",
     "coverage_command",
@@ -230,6 +233,7 @@ __all__ = [
     "format_completeness_summary",
     "format_coverage_table",
     "format_diff",
+    "format_findings",
     "format_finding",
     "format_markdown_report",
     "format_optimal",

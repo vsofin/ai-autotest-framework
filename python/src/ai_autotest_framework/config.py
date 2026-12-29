@@ -33,7 +33,10 @@ def _snake_to_camel(name: str) -> str:
     return head + "".join(part[:1].upper() + part[1:] for part in tail)
 
 
-_USER_KEYED_MAPS = {"tableFixtures", "tableMarkers"}
+_USER_KEYED_MAPS = {"tableFixtures", "tableMarkers", "urlAliases"}
+
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_MODULE_RE = re.compile(r"^\.*[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
 
 def _preserve_keys(value: Any) -> Any:
@@ -215,6 +218,81 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
     for role in config["roles"]:
         if not isinstance(role, dict) or not role.get("fixture"):
             raise ValueError(f"{where('roles')} entries must provide fixture")
+    runtime_cfg = config.get("runtime")
+    if runtime_cfg is not None:
+        if not isinstance(runtime_cfg, dict):
+            raise ValueError(f'{where("runtime")} must be an object')
+        for key in ("buildFixture", "apiFixture"):
+            if key not in runtime_cfg:
+                continue
+            value = runtime_cfg[key]
+            if not isinstance(value, str) or not _IDENTIFIER_RE.match(value):
+                raise ValueError(f'{where(f"runtime.{key}")} must be a fixture identifier')
+        if "graphImport" in runtime_cfg:
+            value = runtime_cfg["graphImport"]
+            if not isinstance(value, str) or not _MODULE_RE.match(value):
+                raise ValueError(f'{where("runtime.graphImport")} must be a module path')
+        if "assertions" in runtime_cfg:
+            assertions = runtime_cfg["assertions"]
+            if not isinstance(assertions, dict):
+                raise ValueError(f'{where("runtime.assertions")} must be an object')
+            for key in ("softAssert", "knownBug"):
+                if key not in assertions:
+                    continue
+                entry = assertions[key]
+                if (
+                    not isinstance(entry, dict)
+                    or not isinstance(entry.get("from"), str)
+                    or not _MODULE_RE.match(entry["from"])
+                    or not isinstance(entry.get("fn"), str)
+                    or not _IDENTIFIER_RE.match(entry["fn"])
+                ):
+                    raise ValueError(
+                        f'{where(f"runtime.assertions.{key}")} must provide a module path "from" and an identifier "fn"'
+                    )
+        if "graphNavigation" in runtime_cfg:
+            nav = runtime_cfg["graphNavigation"]
+            if nav is not False:
+                if not isinstance(nav, dict):
+                    raise ValueError(f'{where("runtime.graphNavigation")} must be an object or false')
+                if "menuWaitMs" in nav:
+                    wait_ms = nav["menuWaitMs"]
+                    if not isinstance(wait_ms, int) or isinstance(wait_ms, bool) or wait_ms < 0:
+                        raise ValueError(
+                            f'{where("runtime.graphNavigation.menuWaitMs")} must be a non-negative integer'
+                        )
+                if "collapseButton" in nav:
+                    collapse = nav["collapseButton"]
+                    if not isinstance(collapse, str) or not collapse.strip():
+                        raise ValueError(
+                            f'{where("runtime.graphNavigation.collapseButton")} must be a non-empty string'
+                        )
+                if "urlAliases" in nav:
+                    aliases = nav["urlAliases"]
+                    if not isinstance(aliases, dict):
+                        raise ValueError(f'{where("runtime.graphNavigation.urlAliases")} must be an object')
+                    for node_id, patterns in aliases.items():
+                        if isinstance(patterns, str):
+                            patterns = [patterns]
+                        if not isinstance(patterns, list) or any(
+                            not isinstance(item, str) or not item for item in patterns
+                        ):
+                            raise ValueError(
+                                f'{where(f"runtime.graphNavigation.urlAliases.{node_id}")} must be a string or array of strings'
+                            )
+    lint_cfg = config.get("lint")
+    if lint_cfg is not None:
+        if not isinstance(lint_cfg, dict):
+            raise ValueError(f'{where("lint")} must be an object')
+        code_cfg = lint_cfg.get("code")
+        if code_cfg is not None:
+            if not isinstance(code_cfg, dict):
+                raise ValueError(f'{where("lint.code")} must be an object')
+            allow = code_cfg.get("allow")
+            if allow is not None and (
+                not isinstance(allow, list) or any(not isinstance(item, str) or not item for item in allow)
+            ):
+                raise ValueError(f'{where("lint.code.allow")} must be an array of non-empty strings')
     graph_policy = config.get("graph")
     if graph_policy is not None:
         if not isinstance(graph_policy, dict):

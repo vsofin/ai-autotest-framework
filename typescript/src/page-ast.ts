@@ -14,6 +14,8 @@ export interface PageEntryInfo {
     status: "implemented" | "weak" | "stub";
     assertions: number;
     body: string;
+    acceptsData?: boolean;
+    requiresData?: boolean;
 }
 
 export interface PageAnalysis {
@@ -84,7 +86,7 @@ function isTrivialExpect(chain: { expectCall: ts.CallExpression; matcher: string
 /// Real assertion entry points: node `assert` and the `expect*` helpers of the
 /// runtime. Other `expect*`/`assert*` names are ordinary module helpers resolved
 /// by their bodies.
-const KNOWN_ASSERTION_HELPERS = new Set(["expectText", "expectCount", "expectVisible"]);
+const KNOWN_ASSERTION_HELPERS = new Set(["expectText", "expectCount", "expectVisible", "graphExpectPage"]);
 
 function isKnownAssertionCallee(expr: ts.Expression): boolean {
     if (ts.isIdentifier(expr)) {
@@ -165,6 +167,16 @@ function inspectBody(node: ts.Node): {
     return { directAssertions, calledIdentifiers, testIds };
 }
 
+function functionContract(fn: ts.Node): { acceptsData: boolean; requiresData: boolean } {
+    const parameters = (fn as ts.FunctionLikeDeclaration).parameters;
+    if (!parameters) return { acceptsData: false, requiresData: false };
+    if (parameters.length === 1 && parameters[0].dotDotDotToken) return { acceptsData: true, requiresData: false };
+    if (parameters.length < 2) return { acceptsData: false, requiresData: false };
+    const second = parameters[1];
+    const required = !second.questionToken && !second.initializer && !second.dotDotDotToken;
+    return { acceptsData: true, requiresData: required };
+}
+
 /// AST analysis of a single Page Object file: separates stubs, weak `check` calls
 /// without a real `expect`, and full functions.
 export function analyzePageObject(sourceText: string): PageAnalysis {
@@ -219,8 +231,9 @@ export function analyzePageObject(sourceText: string): PageAnalysis {
         const fn = call.arguments[1];
         const body = sourceText.slice(stmt.getStart(sf), stmt.getEnd());
 
+        const contract = functionContract(fn);
         if (containsNotImplemented(fn)) {
-            const info: PageEntryInfo = { status: "stub", assertions: 0, body };
+            const info: PageEntryInfo = { status: "stub", assertions: 0, body, ...contract };
             (kind === "action" ? actions : checks).set(key, info);
             continue;
         }
@@ -233,12 +246,13 @@ export function analyzePageObject(sourceText: string): PageAnalysis {
         }
 
         if (kind === "action") {
-            actions.set(key, { status: "implemented", assertions, body });
+            actions.set(key, { status: "implemented", assertions, body, ...contract });
         } else {
             checks.set(key, {
                 status: assertions > 0 ? "implemented" : "weak",
                 assertions,
                 body,
+                ...contract,
             });
         }
     }

@@ -3,6 +3,7 @@
 // Parameterized by `ProjectConfig`: roles, fixtures and import paths come from
 // the project config, without hardcoding any specific project.
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
@@ -17,6 +18,7 @@ import type {
     ModelCase,
     ModelExecution,
     ModelGraph,
+    ModelNode,
     ModelState,
     ModelStep,
     ModelTable,
@@ -34,13 +36,51 @@ const PAGE_HEADER = (tableId: string) =>
 
 const isDynamicUrl = (url: string): boolean => /[:<>\[]/.test(url);
 
+const FINGERPRINT_PREFIX = "// atf-generated-sha256: ";
+
+function fingerprint(text: string): string {
+    return createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex");
+}
+
+/// Add the content fingerprint of the generated page to its header.
+function withFingerprint(body: string): string {
+    const lines = body.split("\n");
+    let insertAt = 0;
+    for (let index = 0; index < lines.length; index += 1) {
+        if (!lines[index].startsWith("//")) break;
+        insertAt = index + 1;
+    }
+    lines.splice(insertAt, 0, `${FINGERPRINT_PREFIX}${fingerprint(body)}`);
+    return lines.join("\n");
+}
+
+function splitFingerprint(text: string): { digest: string | null; body: string } {
+    let digest: string | null = null;
+    const kept: string[] = [];
+    for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+        if (line.startsWith(FINGERPRINT_PREFIX)) {
+            digest = line.slice(FINGERPRINT_PREFIX.length).trim();
+            continue;
+        }
+        kept.push(line);
+    }
+    return { digest, body: kept.join("\n") };
+}
+
+/// True when the page still equals what the generator last wrote.
+function isUnmodifiedGenerated(text: string): boolean {
+    const { digest, body } = splitFingerprint(text);
+    return digest !== null && digest === fingerprint(body);
+}
+
 function escapeString(value: string): string {
     return JSON.stringify(value);
 }
 
-function renderDataExpr(data: string | null | undefined): string {
+function renderDataExpr(data: unknown): string {
     if (data === null || data === undefined) return "null";
-    return isDataCall(data) ? data.trim() : escapeString(data);
+    if (typeof data === "string") return isDataCall(data) ? data.trim() : escapeString(data);
+    return JSON.stringify(data);
 }
 
 function caseUsesDataGenerator(item: ModelCase): boolean {
@@ -121,6 +161,52 @@ function contextEntriesFor(fixtures: readonly string[]): string[] {
     return entries;
 }
 
+function runtimeInjection(config: ProjectConfig): {
+    imports: string[];
+    fixtures: string[];
+    entries: string[];
+} {
+    const runtime = config.runtime;
+    const imports: string[] = [];
+    const fixtures: string[] = [];
+    const entries: string[] = [];
+    if (runtime.buildFixture) {
+        fixtures.push(runtime.buildFixture);
+        entries.push(`build: ${runtime.buildFixture}`);
+    }
+    if (runtime.apiFixture) {
+        fixtures.push(runtime.apiFixture);
+        entries.push(`api: ${runtime.apiFixture}`);
+    }
+    const assertions = runtime.assertions ?? {};
+    if (assertions.softAssert) {
+        imports.push(
+            `import { ${assertions.softAssert.fn} as _atfSoftAssert } from ${escapeString(assertions.softAssert.from)};`,
+        );
+        entries.push("softAssert: _atfSoftAssert");
+    }
+    if (assertions.knownBug) {
+        imports.push(
+            `import { ${assertions.knownBug.fn} as _atfKnownBug } from ${escapeString(assertions.knownBug.from)};`,
+        );
+        entries.push("knownBug: _atfKnownBug");
+    }
+    return { imports, fixtures: [...new Set(fixtures)], entries };
+}
+
+function appendContextEntries(entries: string[], extras: readonly string[]): string[] {
+    const keys = new Set(entries.map((entry) => entry.split(":")[0].trim()));
+    for (const entry of extras) {
+        const key = entry.split(":")[0].trim();
+        if (keys.has(key)) {
+            throw new Error(`atf: the generated spec would repeat the context key "${key}". Rename the fixture in the project configuration.`);
+        }
+        keys.add(key);
+        entries.push(entry);
+    }
+    return entries;
+}
+
 /// Module specifier of the Page Object module of a table: the configured
 /// `runtime.pagesImport` prefix, otherwise the path of `pagesDir` relative to
 /// `specsDir`.
@@ -142,6 +228,7 @@ function pagesImportSpecifier(config: ProjectConfig, tableId: string): string {
 /// Generate the Playwright spec text for one model table.
 export function renderSpec(table: ModelTable, cases: readonly ModelCase[], config: ProjectConfig): string {
     const runtime = resolveRuntime(config);
+    const injection = runtimeInjection(config);
     const usesData = cases.some(caseUsesDataGenerator);
     const staticUrlsOf = (states: ModelState[] | undefined) =>
         (states ?? []).map((st) => st.url).filter((u) => Boolean(u) && !isDynamicUrl(u));
@@ -164,6 +251,7 @@ export function renderSpec(table: ModelTable, cases: readonly ModelCase[], confi
             `import { ${runtime.openImport.fn} } from ${escapeString(runtime.openImport.from)};`,
         );
     }
+    for (const importLine of injection.imports) lines.push(importLine);
     if (usesData) {
         lines.push(`import { Data } from ${escapeString(runtime.dataImport)};`);
     }
@@ -171,10 +259,10 @@ export function renderSpec(table: ModelTable, cases: readonly ModelCase[], confi
 
     for (const item of [...cases].sort((a, b) => a.num - b.num)) {
         const primary = resolveFixtureForRoles(item.roles.length ? item.roles : table.roles, config);
-        const fixtures = [...new Set([...runtime.baseFixtures, primary])];
+        const fixtures = [...new Set([...runtime.baseFixtures, ...injection.fixtures, primary])];
         // A role fixture exposes `page`; a bare Playwright page fixture does not.
         const pageExpr = `${primary}.page ?? ${primary}`;
-        const contextEntries = contextEntriesFor(fixtures);
+        const contextEntries = appendContextEntries(contextEntriesFor(fixtures), injection.entries);
         const tags = [
             `@${table.id}`,
             ...item.reqs.map((r) => `@${r}`),
@@ -262,6 +350,53 @@ export function expectedTableKeys(cases: readonly ModelCase[]): {
     return { actions, checks };
 }
 
+function dataUsage(items: readonly ModelCase[]): Map<string, Set<boolean>> {
+    const usage = new Map<string, Set<boolean>>();
+    const add = (key: string, hasData: boolean) => {
+        if (!key) return;
+        const flags = usage.get(key) ?? new Set<boolean>();
+        flags.add(hasData);
+        usage.set(key, flags);
+    };
+    for (const item of items) {
+        for (const step of item.steps) {
+            const actionKey = keyOf(step);
+            if (actionKey) add(actionKey, step.data !== null && step.data !== undefined);
+            for (const exp of step.expects) {
+                const checkKey = keyOf(exp);
+                if (checkKey) add(checkKey, exp.data !== null && exp.data !== undefined);
+            }
+        }
+    }
+    return usage;
+}
+
+function contractProblems(
+    pageText: string,
+    label: string,
+    actionUsage: Map<string, Set<boolean>>,
+    checkUsage: Map<string, Set<boolean>>,
+): string[] {
+    const analysis = analyzePageObject(pageText);
+    const problems: string[] = [];
+    for (const [kind, usage, entries] of [
+        ["action", actionUsage, analysis.actions],
+        ["check", checkUsage, analysis.checks],
+    ] as const) {
+        for (const [key, flags] of usage.entries()) {
+            const info = entries.get(key);
+            if (!info || info.status === "stub") continue;
+            if (flags.has(true) && !info.acceptsData) {
+                problems.push(`${label}: ${kind}("${key}") does not accept data, but the model passes data`);
+            }
+            if (flags.has(false) && info.requiresData) {
+                problems.push(`${label}: ${kind}("${key}") requires data, but the model has a step without data`);
+            }
+        }
+    }
+    return problems;
+}
+
 /// Generate the initial Page Object file with all `NotImplemented` stubs.
 export function renderPageStub(table: ModelTable, cases: readonly ModelCase[], config: ProjectConfig): string {
     const runtime = resolveRuntime(config);
@@ -310,27 +445,114 @@ export function expectedGraphKeys(graph: ModelGraph): {
     return { actions, checks };
 }
 
-/// Page Object stubs for graph transitions.
+/// Page Object for graph transitions. Standard menu/direct-page actions and
+/// URL checks are generated from node metadata when graphNavigation is enabled.
 export function renderGraphPageStub(graph: ModelGraph, config: ProjectConfig): string {
     const runtime = resolveRuntime(config);
     const { actions, checks } = expectedGraphKeys(graph);
+    const navConfig = config.runtime.graphNavigation;
+    const nav: { menuWaitMs?: number; collapseButton?: string; urlAliases?: Record<string, string | string[]> } | null =
+        navConfig === false ? null : (navConfig ?? {});
+    const nodes = new Map((graph.nodes ?? []).map((node) => [node.id, node]));
+    const menuActions = new Map<string, { label: string; collapse: string }>();
+    const pageActions = new Map<string, string>();
+    const pageChecks = new Map<string, string>();
+    const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const urlPattern = (node: ModelNode): string | null => {
+        const aliases = nav?.urlAliases?.[node.id];
+        const urls = typeof aliases === "string" ? [aliases] : aliases;
+        const patterns =
+            Array.isArray(urls) && urls.length
+                ? urls
+                : node.url && !isDynamicUrl(node.url)
+                  ? [node.url]
+                  : [];
+        if (!patterns.length) return null;
+        const parts = patterns.map((url) => (url === "/" ? "/" : escapeRegex(url)));
+        // The path must start right after the origin, so `/admin/orders` never
+        // satisfies a node whose url is `/orders`.
+        return `^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)?(?:${parts.join("|")})(?:[/?#].*)?$`;
+    };
+    if (nav) {
+        for (const edge of graph.edges ?? []) {
+            const target = nodes.get(edge.target);
+            if (!target) continue;
+            for (const step of edge.steps ?? []) {
+                const actionKey = keyOf(step);
+                if (actionKey === `open-menu-${target.id}` && target.menu) {
+                    menuActions.set(actionKey, {
+                        label: target.menu,
+                        collapse: nav.collapseButton ?? "Collapse",
+                    });
+                } else if (actionKey === `open-page-${target.id}` && target.url) {
+                    pageActions.set(actionKey, target.url);
+                }
+                for (const exp of step.expects ?? []) {
+                    const checkKey = keyOf(exp);
+                    if (checkKey === `page-${target.id}-opened`) {
+                        const pattern = urlPattern(target);
+                        if (pattern) pageChecks.set(checkKey, pattern);
+                    }
+                }
+            }
+        }
+    }
+    const helperImports: string[] = [];
+    if (menuActions.size) helperImports.push("graphOpenMenu");
+    if (pageActions.size) helperImports.push("graphOpenPage");
+    if (pageChecks.size) helperImports.push("graphExpectPage");
+    const graphImport = config.runtime.graphImport ?? "ai-autotest-framework/runtime";
     const lines: string[] = [
-        `// Page Object for state graph ${graph.id}.`,
+        "// GENERATED state graph navigation. Do not edit: edit the graph/model",
+        "// and run the generator (`generate`).",
+    ];
+    if (helperImports.length && graphImport !== runtime.pageImport) {
+        lines.push(`import { definePage } from ${escapeString(runtime.pageImport)};`);
+        lines.push(`import { ${helperImports.join(", ")} } from ${escapeString(graphImport)};`);
+    } else if (helperImports.length) {
+        lines.push(`import { definePage, ${helperImports.join(", ")} } from ${escapeString(runtime.pageImport)};`);
+    } else {
+        lines.push(`import { definePage } from ${escapeString(runtime.pageImport)};`);
+    }
+    lines.push(
         `import { NotImplemented } from ${escapeString(runtime.stepImport)};`,
-        `import { definePage } from ${escapeString(runtime.pageImport)};`,
         "",
         "export const { actions, checks, action, check } = definePage();",
         "",
-    ];
+    );
+    const waitMs = Number(nav?.menuWaitMs ?? 300);
     for (const key of actions.keys()) {
-        lines.push(`action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`);
+        const menu = menuActions.get(key);
+        const pageUrl = pageActions.get(key);
+        if (menu && nav) {
+            lines.push(
+                `action(${escapeString(key)}, async (ctx: any, _data?: unknown) => { await graphOpenMenu(ctx, ${escapeString(menu.label)}, { waitMs: ${waitMs}, collapse: ${escapeString(menu.collapse)} }); });`,
+            );
+        } else if (pageUrl && nav) {
+            lines.push(
+                `action(${escapeString(key)}, async (ctx: any, _data?: unknown) => { await graphOpenPage(ctx, ${escapeString(pageUrl)}); });`,
+            );
+        } else {
+            lines.push(
+                `action(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
+            );
+        }
     }
     if (actions.size && checks.size) lines.push("");
     for (const key of checks.keys()) {
-        lines.push(`check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`);
+        const pattern = pageChecks.get(key);
+        if (pattern && nav) {
+            lines.push(
+                `check(${escapeString(key)}, async (ctx: any, _data?: unknown) => { await graphExpectPage(ctx, ${escapeString(pattern)}); });`,
+            );
+        } else {
+            lines.push(
+                `check(${escapeString(key)}, async () => { throw new NotImplemented(${escapeString(key)}); });`,
+            );
+        }
     }
     lines.push("");
-    return lines.join("\n");
+    return withFingerprint(lines.join("\n"));
 }
 
 function executionUsesData(execution: ModelExecution, caseById: Map<string, ModelCase>): boolean {
@@ -379,6 +601,7 @@ export function renderGraphSpec(
     config: ProjectConfig,
 ): string {
     const runtime = resolveRuntime(config);
+    const injection = runtimeInjection(config);
     const caseById = new Map(cases.map((item) => [item.id, item]));
     const usesData = executions.some((execution) => executionUsesData(execution, caseById));
     const graphImport = pagesImportSpecifier(config, graphPageId(graph));
@@ -408,6 +631,7 @@ export function renderGraphSpec(
         `import { runCase, runChain } from ${escapeString(runtime.stepImport)};`,
         `import { ${runtime.openImport.fn} } from ${escapeString(runtime.openImport.from)};`,
     );
+    for (const importLine of injection.imports) lines.push(importLine);
     if (usesData) lines.push(`import { Data } from ${escapeString(runtime.dataImport)};`);
     const actionParts = ["...graphActions", ...tableIds.map((_, idx) => `...tableActions${idx}`)];
     const checkParts = ["...graphChecks", ...tableIds.map((_, idx) => `...tableChecks${idx}`)];
@@ -425,9 +649,9 @@ export function renderGraphSpec(
         // Role matrix: every role of the test gets its own fixture; a chain
         // segment of another role runs on the page of that role.
         const roleFixtures = [...new Set(roles.map((role) => resolveFixtureForRoles([role], config)))];
-        const fixtures = [...new Set([...runtime.baseFixtures, ...roleFixtures, primary])];
+        const fixtures = [...new Set([...runtime.baseFixtures, ...roleFixtures, ...injection.fixtures, primary])];
         const pageExpr = `${primary}.page ?? ${primary}`;
-        const contextEntries = contextEntriesFor(fixtures);
+        const contextEntries = appendContextEntries(contextEntriesFor(fixtures), injection.entries);
         const tags = [`@${table.id}`, ...execution.reqs.map((r) => `@${r}`), ...execution.tags.map((t) => `@${t}`)];
         const testName = execution.title ? `${execution.id}: ${execution.title}` : execution.id;
         lines.push(`    test(${escapeString(testName)}, { tag: ${JSON.stringify(tags)} }, async ({ ${fixtures.join(", ")} }) => {`);
@@ -516,7 +740,18 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
     for (const graph of modelGraphs(model)) {
         const id = graphPageId(graph);
         const pagePath = join(config.paths.pagesDir, `${id}.ts`);
-        appendPageStubs(pagePath, id, expectedGraphKeys(graph), renderGraphPageStub(graph, config), written);
+        const graphText = renderGraphPageStub(graph, config);
+        if (existsSync(pagePath)) {
+            const current = readFileSync(pagePath, "utf8");
+            if (current.startsWith("// GENERATED state graph navigation") && isUnmodifiedGenerated(current)) {
+                if (!sameText(current, graphText)) {
+                    writeFileSync(pagePath, graphText, "utf8");
+                    written.push(pagePath);
+                }
+                continue;
+            }
+        }
+        appendPageStubs(pagePath, id, expectedGraphKeys(graph), graphText, written);
     }
     return written;
 }
@@ -598,6 +833,14 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         for (const key of declared.check) {
             if (!expected.checks.has(key)) drift.push(`${table.id}.ts: extra check("${key}")`);
         }
+        const usage = dataUsage(cases);
+        const actionUsage = new Map<string, Set<boolean>>();
+        const checkUsage = new Map<string, Set<boolean>>();
+        for (const [key, flags] of usage.entries()) {
+            if (expected.actions.has(key)) actionUsage.set(key, flags);
+            if (expected.checks.has(key)) checkUsage.set(key, flags);
+        }
+        drift.push(...contractProblems(fullPageText, `${table.id}.ts`, actionUsage, checkUsage));
     }
 
     for (const graph of modelGraphs(model)) {
@@ -607,6 +850,16 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         if (!fullPageText) {
             drift.push(`missing graph Page Object: ${id}.ts`);
         } else {
+            if (
+                fullPageText.startsWith("// GENERATED state graph navigation") &&
+                !sameText(fullPageText, renderGraphPageStub(graph, config))
+            ) {
+                drift.push(
+                    isUnmodifiedGenerated(fullPageText)
+                        ? `${id}.ts: generated graph Page Object is out of date; run \`generate\``
+                        : `${id}.ts: generated graph Page Object was edited by hand; delete it or restore the generated version`,
+                );
+            }
             const declared = declaredPageKeys(fullPageText);
             for (const key of expected.actions.keys()) {
                 if (!declared.action.has(key)) drift.push(`${id}.ts: missing action("${key}")`);
@@ -620,6 +873,29 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
             for (const key of declared.check) {
                 if (!expected.checks.has(key)) drift.push(`${id}.ts: extra check("${key}")`);
             }
+            const graphUsage = dataUsage(
+                (graph.edges ?? []).map((edge, index) => ({
+                    id: `edge-${index}`,
+                    num: 0,
+                    table: "",
+                    title: "",
+                    sheet: "",
+                    reqs: [],
+                    epics: [],
+                    features: [],
+                    stories: [],
+                    roles: [],
+                    tags: [],
+                    steps: edge.steps ?? [],
+                })),
+            );
+            const actionUsage = new Map<string, Set<boolean>>();
+            const checkUsage = new Map<string, Set<boolean>>();
+            for (const [key, flags] of graphUsage.entries()) {
+                if (expected.actions.has(key)) actionUsage.set(key, flags);
+                if (expected.checks.has(key)) checkUsage.set(key, flags);
+            }
+            drift.push(...contractProblems(fullPageText, `${id}.ts`, actionUsage, checkUsage));
         }
     }
 

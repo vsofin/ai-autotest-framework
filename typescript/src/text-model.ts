@@ -51,8 +51,8 @@ const DATA_CALL_RE = /^Data\.([a-z][a-z0-9_]*)\(\s*[^()]*\)$/;
 const EXPLICIT_ID_RE = /\s+#([a-z][a-z0-9_-]*)$/;
 const TRAILING_REQS_RE = /\s+\[([^\]]+)\]$/;
 
-export function isDataCall(text: string | null | undefined): boolean {
-    return DATA_CALL_RE.test(String(text ?? "").trim());
+export function isDataCall(text: unknown): boolean {
+    return typeof text === "string" && DATA_CALL_RE.test(text.trim());
 }
 
 function dataCallName(text: string): string | null {
@@ -65,9 +65,18 @@ export function parseDataToken(
     where: string,
     problems: string[],
     generators: ReadonlySet<string> = GENERATORS,
-): string | null {
+): unknown {
     const trimmed = raw.trim();
     if (!trimmed) return null;
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        // A token that starts with `{` or `[` is always a JSON object or array.
+        try {
+            return JSON.parse(trimmed);
+        } catch {
+            problems.push(`${where}: invalid structured data ${trimmed}`);
+            return trimmed;
+        }
+    }
     if (trimmed.startsWith('"')) {
         try {
             const parsed = JSON.parse(trimmed);
@@ -88,8 +97,9 @@ export function parseDataToken(
 }
 
 /// Format a data value: a `Data.*(...)` call without quotes, a literal in JSON quotes.
-function formatDataToken(data: string): string {
-    return isDataCall(data) ? data.trim() : JSON.stringify(data);
+function formatDataToken(data: unknown): string {
+    if (typeof data === "string") return isDataCall(data) ? data.trim() : JSON.stringify(data);
+    return JSON.stringify(data);
 }
 
 /// Split the trailing ` | <data>` off a step/expectation line.
@@ -183,12 +193,12 @@ export function parseTextModelFile(
         steps: Array<{
             text: string;
             override: string | null;
-            data: string | null;
+            data: unknown;
             line: number;
             expects: Array<{
                 text: string;
                 override: string | null;
-                data: string | null;
+                data: unknown;
                 reqs: string[];
                 line: number;
             }>;

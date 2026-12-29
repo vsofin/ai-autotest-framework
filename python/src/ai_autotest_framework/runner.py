@@ -148,7 +148,7 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
     warnings: list[str] = []
 
     catalog = read_epic_catalog(paths["requirementsIndex"])
-    requirements = read_requirements(paths["requirementsDir"], catalog)
+    requirements = read_requirements(paths["requirementsDir"], catalog, problems)
     deferred = read_deferred(paths["deferred"])
     retired = read_retired(paths["retired"])
     known = _read_known(paths["knownIssues"])

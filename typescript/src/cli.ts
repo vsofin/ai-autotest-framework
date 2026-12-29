@@ -21,6 +21,7 @@ import { traceabilityCommand } from "./traceability.js";
 import { verifyGeneratedFiles, writeGeneratedFiles } from "./codegen.js";
 import { optionString, parseCliOptions } from "./cli-options.js";
 import { utrLintCommand } from "./utr-lint.js";
+import { codeLintCommand } from "./code-lint.js";
 import type { ProjectConfig } from "./types.js";
 
 const COMMANDS = [
@@ -36,6 +37,7 @@ const COMMANDS = [
     "manifest",
     "results",
     "utr-lint",
+    "code-lint",
 ] as const;
 
 type Command = (typeof COMMANDS)[number];
@@ -62,6 +64,7 @@ Commands:
   manifest      Build the requirements and cases manifest
   results       Build the latest run manifest from Allure results
   utr-lint      Check requirement text against Simplified Technical English
+  code-lint     Check Page Object code for fixed sleeps and weak literal checks
 
 Global options:
   --config=path   Project configuration file (default: atf.config.mjs)
@@ -177,6 +180,8 @@ async function main(argv: readonly string[]): Promise<number> {
             return resultsCommand(config, rest);
         case "utr-lint":
             return utrLintCommand(config, rest);
+        case "code-lint":
+            return codeLintCommand(config, rest);
         default:
             return 2;
     }

@@ -92,7 +92,7 @@ def read_requirement_documents(
             title = entry.stem
             section = ""
             in_fence = False
-            for line in markdown.split("\n"):
+            for line_number, line in enumerate(markdown.split("\n"), start=1):
                 if re.match(r"^\s*(```|~~~)", line):
                     in_fence = not in_fence
                     continue
@@ -130,6 +130,7 @@ def read_requirement_documents(
                     "kind": cells[4].replace("`", ""),
                     "file": rel,
                     "section": section,
+                    "line": line_number,
                 }
                 if len(cells) > 5 and cells[5]:
                     record["visibility"] = cells[5].replace("`", "")
@@ -156,11 +157,25 @@ def read_requirement_documents(
 def read_requirements(
     directory: str,
     catalog: dict[str, Any] | None = None,
+    problems: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
+    duplicates: list[str] = []
     for document in read_requirement_documents(directory, catalog):
         for requirement in document["requirements"]:
-            result[requirement["code"]] = requirement
+            code = requirement["code"]
+            previous = result.get(code)
+            if previous is not None:
+                old_pos = f"{previous.get('file', '?')}:{previous.get('line', '?')}"
+                new_pos = f"{requirement.get('file', '?')}:{requirement.get('line', '?')}"
+                duplicates.append(f"{code}: duplicate requirement declared in {old_pos} and {new_pos}")
+            result[code] = requirement
+    if duplicates:
+        # Without a problems channel a duplicate code would silently resolve to
+        # the last declaration and produce wrong coverage/traceability data.
+        if problems is None:
+            raise ValueError("; ".join(duplicates))
+        problems.extend(duplicates)
     return result
 
 

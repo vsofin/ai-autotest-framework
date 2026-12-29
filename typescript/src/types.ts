@@ -17,6 +17,7 @@ export interface RequirementRecord {
     visibility?: string;
     file: string;
     section?: string;
+    line?: number;
 }
 
 export interface EpicCatalogEntry {
@@ -41,14 +42,14 @@ export interface RequirementDocument {
 export interface ModelExpectation {
     text: string;
     id?: string | null;
-    data?: string | null;
+    data?: unknown;
     reqs?: string[];
 }
 
 export interface ModelStep {
     text: string;
     id?: string | null;
-    data?: string | null;
+    data?: unknown;
     expects: ModelExpectation[];
 }
 
@@ -174,7 +175,7 @@ export interface ModelGraph {
     nodes: ModelNode[];
     edges: ModelEdge[];
     routes?: Record<string, string[]>;
-    edgeSteps?: Array<{ text: string; id: string; data?: string | null }>;
+    edgeSteps?: Array<{ text: string; id: string; data?: unknown }>;
 }
 
 export interface GraphMenuStepPolicy {
@@ -344,10 +345,29 @@ export interface ProjectRuntime {
     dataImport?: string;
     /// Module of `definePage` (default: the package runtime entry).
     pageImport?: string;
+    /// Module of the graph navigation helpers (default: the package runtime entry).
+    graphImport?: string;
     /// Fixtures every generated test receives (default: `["page"]`).
     baseFixtures?: string[];
     /// Module prefix of the generated Page Objects (default: `pagesDir` relative to `specsDir`).
     pagesImport?: string;
+    /// Fixture that provides the booted DUT build string (ctx.build).
+    buildFixture?: string;
+    /// Fixture that provides the authenticated project API client (ctx.api).
+    apiFixture?: string;
+    /// Project assertion providers injected into ctx.softAssert / ctx.knownBug.
+    assertions?: {
+        softAssert?: { from: string; fn: string };
+        knownBug?: { from: string; fn: string };
+    };
+    /// Auto-generate graph navigation actions/checks from node url/menu metadata.
+    graphNavigation?:
+        | false
+        | {
+              menuWaitMs?: number;
+              collapseButton?: string;
+              urlAliases?: Record<string, string | string[]>;
+          };
 }
 
 export interface ProjectConfig {
@@ -369,6 +389,8 @@ export interface ProjectConfig {
     modelSource: ModelSource;
     app: AppCodeAdapter;
     utr?: UtrConfig;
+    /// Static code lint options for `atf code-lint`.
+    lint?: { code?: { allow?: string[] } };
     /// Additional `Data.<name>(...)` generator names (beyond the built-ins).
     dataGenerators?: readonly string[];
     llm?: {

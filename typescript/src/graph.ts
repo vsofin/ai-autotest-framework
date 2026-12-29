@@ -56,7 +56,7 @@ export function parseGraphFile(
     const edges: ModelEdge[] = [];
     let currentNode: ModelNode | null = null;
     type RawStep = ModelStep & { override?: string | null; line?: number };
-    type RawExpectation = { text: string; override?: string | null; id?: string | null; data?: string | null };
+    type RawExpectation = { text: string; override?: string | null; id?: string | null; data?: unknown };
     let currentEdge: (ModelEdge & { steps: RawStep[] }) | null = null;
     let currentEdgeStep: RawStep | null = null;
     const boolValue = (raw: string) => ["1", "true", "yes", "on"].includes(raw.trim().toLowerCase());

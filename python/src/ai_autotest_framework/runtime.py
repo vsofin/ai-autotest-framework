@@ -15,6 +15,9 @@ the AST analyzer, or the CLI. Import it from Page Objects and generated specs as
 
 from __future__ import annotations
 
+import re
+import time
+import warnings
 from contextlib import nullcontext
 from typing import Any, Callable
 
@@ -32,11 +35,44 @@ class NotImplementedStep(NotImplementedError):
     """Raised by generated Page Object stubs."""
 
 
+class ResourceTracker:
+    """LIFO cleanup registry shared by the actions of one case or chain.
+
+    ``ctx.track_cleanup(callback)`` registers project teardown work; the runtime
+    invokes the callbacks in reverse order after the case/chain finishes, even
+    when a step fails. Cleanup errors are reported as warnings so they do not
+    replace the original test failure.
+    """
+
+    def __init__(self) -> None:
+        self._callbacks: list[Callable[[], Any]] = []
+
+    def track(self, callback: Callable[[], Any]) -> Callable[[], Any]:
+        self._callbacks.append(callback)
+        return callback
+
+    def __len__(self) -> int:
+        return len(self._callbacks)
+
+    def count(self) -> int:
+        """Number of registered callbacks (parity with the TypeScript tracker)."""
+        return len(self._callbacks)
+
+    def cleanup(self) -> None:
+        callbacks, self._callbacks = list(reversed(self._callbacks)), []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception as error:  # noqa: BLE001 - cleanup must not hide the test failure
+                warnings.warn(f"ATF cleanup callback failed: {error!r}", RuntimeWarning, stacklevel=2)
+
+
 class PageContext:
     """Context passed to Page Object actions and checks.
 
     `ctx.page` is always available; any extra keyword arguments (fixtures) are
-    exposed as attributes as well.
+    exposed as attributes as well. The runtime adds build/known-bug/soft-assert
+    helpers, polling, and a cleanup registry for project actions.
     """
 
     def __init__(self, **values: Any) -> None:
@@ -47,6 +83,60 @@ class PageContext:
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.__dict__.get(key, default)
+
+    def track_cleanup(self, callback: Callable[[], Any]) -> Callable[[], Any]:
+        """Register a teardown callback for the current case/chain."""
+        tracker = self.get("_resources")
+        if not isinstance(tracker, ResourceTracker):
+            tracker = ResourceTracker()
+            self.__dict__["_resources"] = tracker
+        return tracker.track(callback)
+
+    def wait_until(
+        self,
+        predicate: Callable[[], Any],
+        *,
+        timeout: float = 10.0,
+        interval: float = 0.2,
+        msg: str = "",
+    ) -> Any:
+        """Poll ``predicate`` until it returns a truthy value or the timeout expires."""
+        deadline = time.monotonic() + float(timeout)
+        last_error: Exception | None = None
+        while True:
+            try:
+                value = predicate()
+                if value:
+                    return value
+                last_error = None
+            except Exception as error:  # noqa: BLE001 - transient polling errors are retried
+                last_error = error
+            if time.monotonic() >= deadline:
+                detail = f" (last error: {last_error!r})" if last_error is not None else ""
+                raise AssertionError(msg or f"condition was not met within {timeout}s{detail}")
+            time.sleep(interval)
+
+    def soft_assert(self, cond: Any, *, bugs: Any = None, msg: str = "") -> None:
+        """Project-configured known-bug aware assertion."""
+        provider = self.get("_soft_assert")
+        if provider is None:
+            if not cond:
+                raise AssertionError(msg)
+            return
+        build = self.get("build")
+        if build is None:
+            raise RuntimeError("ctx.soft_assert requires runtime.buildFixture in atf.config")
+        provider(str(build), cond, bugs=list(bugs or []), msg=msg)
+
+    def known_bug(self, bugs: Any = None, *, msg: str = "", swallow: tuple[type[BaseException], ...] = (AssertionError,)):
+        """Project-configured context manager for known-bug blocks."""
+        provider = self.get("_known_bug")
+        if provider is None:
+            return nullcontext()
+        build = self.get("build")
+        if build is None:
+            raise RuntimeError("ctx.known_bug requires runtime.buildFixture in atf.config")
+        return provider(str(build), list(bugs or []), msg=msg, swallow=swallow)
 
 
 class PageRegistry:
@@ -98,6 +188,68 @@ def open_page(page: Any, url: str) -> Any:
     return page.goto(url)
 
 
+def _ctx_page(ctx: Any) -> Any:
+    return ctx.page if hasattr(ctx, "page") else ctx["page"]
+
+
+def graph_open_menu(
+    ctx: Any,
+    label: str,
+    *,
+    wait_ms: int = 300,
+    collapse: str = "Collapse",
+) -> None:
+    """Open a sidebar menu item; expands a collapsed sidebar when needed."""
+    page = _ctx_page(ctx)
+    link = page.get_by_role("link", name=label, exact=True)
+    if not link.is_visible():
+        toggle = page.get_by_role("button", name=collapse)
+        if toggle.count() and toggle.is_visible():
+            toggle.click()
+            if wait_ms:
+                page.wait_for_timeout(wait_ms)
+    try:
+        link.click(force=True, no_wait_after=True, timeout=5000)
+    except Exception:
+        # SPA can be busy and block the synthetic click; fall back to the link href.
+        href = None
+        try:
+            href = link.get_attribute("href")
+        except Exception:
+            href = None
+        if href:
+            page.goto(href, wait_until="domcontentloaded")
+        else:
+            link.evaluate("el => el.click()")
+    if wait_ms:
+        page.wait_for_timeout(wait_ms)
+
+
+def graph_open_page(ctx: Any, url: str) -> None:
+    """Open a direct page (menu-source: false) without waiting for full load."""
+    page = _ctx_page(ctx)
+    page.goto(url, wait_until="domcontentloaded")
+
+
+def graph_expect_page(ctx: Any, pattern: str, *, timeout: float | None = None) -> None:
+    """Assert that the current URL matches ``pattern`` (regex string)."""
+    page = _ctx_page(ctx)
+    compiled = re.compile(pattern)
+    target = 10.0 if timeout is None else float(timeout)
+    expect = ctx.get("expect") if hasattr(ctx, "get") else getattr(ctx, "expect", None)
+    if expect is not None:
+        expect(page).to_have_url(compiled, timeout=target * 1000)
+        return
+    if hasattr(ctx, "wait_until"):
+        ctx.wait_until(lambda: compiled.search(page.url), timeout=target, msg=f"URL does not match {pattern!r}: {page.url}")
+        return
+    deadline = time.monotonic() + target
+    while not compiled.search(page.url):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"URL does not match {pattern!r}: {page.url}")
+        time.sleep(0.2)
+
+
 def run_case(
     data: dict[str, Any],
     *,
@@ -107,25 +259,29 @@ def run_case(
     **context_values: Any,
 ) -> None:
     """Run one generated case: steps and their expectations in order."""
-    context = PageContext(page=page, **context_values)
+    resources = ResourceTracker()
+    context = PageContext(page=page, _resources=resources, **context_values)
 
     def case_step(title: str):
         return _allure.step(title) if _allure is not None else nullcontext()
 
-    for step in data.get("steps", []):
-        key = step.get("id") or slug(step.get("text", ""))
-        action = actions.get(key)
-        if action is None:
-            raise NotImplementedStep(f"not implemented: {key}")
-        with case_step(step.get("text") or key):
-            action(context, step.get("data"))
-        for expectation in step.get("expects", []):
-            check_key = expectation.get("id") or slug(expectation.get("text", ""))
-            check = checks.get(check_key)
-            if check is None:
-                raise NotImplementedStep(f"not implemented: {check_key}")
-            with case_step(expectation.get("text") or check_key):
-                check(context, expectation.get("data"))
+    try:
+        for step in data.get("steps", []):
+            key = step.get("id") or slug(step.get("text", ""))
+            action = actions.get(key)
+            if action is None:
+                raise NotImplementedStep(f"not implemented: {key}")
+            with case_step(step.get("text") or key):
+                action(context, step.get("data"))
+            for expectation in step.get("expects", []):
+                check_key = expectation.get("id") or slug(expectation.get("text", ""))
+                check = checks.get(check_key)
+                if check is None:
+                    raise NotImplementedStep(f"not implemented: {check_key}")
+                with case_step(expectation.get("text") or check_key):
+                    check(context, expectation.get("data"))
+    finally:
+        resources.cleanup()
 
 
 
@@ -141,18 +297,18 @@ def run_chain(
 ) -> None:
     """Run a graph e2e chain: route + branch segments, optionally as subtests.
 
-    `data` contains ``segments``, each with ``name`` and ``steps``.  When a
-    link chain is executed with pytest-subtests, every segment is wrapped in
-    its own subtest so a failed branch does not prevent the next linked
-    scenario from running.
+    A failed segment is recorded and the remaining segments still run. At the end
+    an aggregate ``AssertionError`` fails the parent test, so a broken linked
+    branch is visible both in pytest/Allure and in the chain summary.
     """
-    context = PageContext(page=page, **context_values)
+    resources = ResourceTracker()
+    context = PageContext(page=page, _resources=resources, **context_values)
+    failures: list[tuple[str, BaseException]] = []
 
     def case_step(title: str):
         return _allure.step(title) if _allure is not None else nullcontext()
 
-    for segment in data.get("segments", []):
-        name = segment.get("name") or "segment"
+    def execute_segment(segment: dict[str, Any]) -> None:
         # A segment may carry its own Page Object maps, so two tables of a chain
         # can declare the same key without overriding each other. A segment of
         # another role may also override its page and context.
@@ -164,22 +320,41 @@ def run_chain(
         if "page" in segment:
             segment_values["page"] = segment.get("page")
         segment_context = PageContext(**segment_values)
-        wrapper = subtests.test(msg=name) if subtests is not None else nullcontext()
-        with wrapper:
-            for step in segment.get("steps", []):
-                key = step.get("id") or slug(step.get("text", ""))
-                action = segment_actions.get(key)
-                if action is None:
-                    raise NotImplementedStep(f"not implemented: {key}")
-                with case_step(step.get("text") or key):
-                    action(segment_context, step.get("data"))
-                for expectation in step.get("expects", []):
-                    check_key = expectation.get("id") or slug(expectation.get("text", ""))
-                    check = segment_checks.get(check_key)
-                    if check is None:
-                        raise NotImplementedStep(f"not implemented: {check_key}")
-                    with case_step(expectation.get("text") or check_key):
-                        check(segment_context, expectation.get("data"))
+        for step in segment.get("steps", []):
+            key = step.get("id") or slug(step.get("text", ""))
+            action = segment_actions.get(key)
+            if action is None:
+                raise NotImplementedStep(f"not implemented: {key}")
+            with case_step(step.get("text") or key):
+                action(segment_context, step.get("data"))
+            for expectation in step.get("expects", []):
+                check_key = expectation.get("id") or slug(expectation.get("text", ""))
+                check = segment_checks.get(check_key)
+                if check is None:
+                    raise NotImplementedStep(f"not implemented: {check_key}")
+                with case_step(expectation.get("text") or check_key):
+                    check(segment_context, expectation.get("data"))
+
+    try:
+        for segment in data.get("segments", []):
+            name = segment.get("name") or "segment"
+            if subtests is not None:
+                with subtests.test(msg=name):
+                    try:
+                        execute_segment(segment)
+                    except Exception as error:  # noqa: BLE001 - keep the chain going
+                        failures.append((name, error))
+                        raise
+            else:
+                try:
+                    execute_segment(segment)
+                except Exception as error:  # noqa: BLE001 - isolate linked branches
+                    failures.append((name, error))
+        if failures:
+            details = "; ".join(f"{name}: {type(error).__name__}: {error}" for name, error in failures)
+            raise AssertionError(f"chain segment(s) failed ({len(failures)}): {details}") from failures[0][1]
+    finally:
+        resources.cleanup()
 
 
 __all__ = [
@@ -188,9 +363,13 @@ __all__ = [
     "NotImplementedStep",
     "PageContext",
     "PageRegistry",
+    "ResourceTracker",
     "create_data",
     "define_page",
     "diff_line",
+    "graph_expect_page",
+    "graph_open_menu",
+    "graph_open_page",
     "key_of",
     "normalize_eol",
     "open_page",
