@@ -172,16 +172,10 @@ def _function_contract(node: ast.AST) -> dict[str, bool]:
         return {"acceptsData": False, "requiresData": False}
     positional = [*getattr(args, "posonlyargs", []), *args.args]
     required_pos = max(0, len(positional) - len(args.defaults))
-    kwonly = list(getattr(args, "kwonlyargs", []))
-    kw_defaults = list(getattr(args, "kw_defaults", []))
-    required_kw = {arg.arg for arg, default in zip(kwonly, kw_defaults) if default is None}
-    accepts = (
-        len(positional) >= 2
-        or "data" in {arg.arg for arg in kwonly}
-        or args.vararg is not None
-        or args.kwarg is not None
-    )
-    requires = required_pos >= 2 or "data" in required_kw
+    # The runtime calls `action(ctx, data)` positionally, so only a second
+    # positional parameter (or `*args`) can receive the step data.
+    accepts = len(positional) >= 2 or args.vararg is not None
+    requires = required_pos >= 2
     return {"acceptsData": accepts, "requiresData": requires}
 
 

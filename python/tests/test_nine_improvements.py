@@ -179,13 +179,14 @@ to: direct
             self.calls.append(("page", page))
             return self
 
-        def to_have_url(self, pattern):
-            self.calls.append(("url", pattern))
+        def to_have_url(self, pattern, **kwargs):
+            self.calls.append(("url", pattern, kwargs))
 
     ctx = PageContext(page="PAGE", expect=FakeExpect())
-    graph_expect_page(ctx, r"/dashboard$")
+    graph_expect_page(ctx, r"/dashboard$", timeout=2)
     assert ctx.expect.calls[0] == ("page", "PAGE")
     assert isinstance(ctx.expect.calls[1][1], re.Pattern)
+    assert ctx.expect.calls[1][2] == {"timeout": 2000.0}
 
     calls = []
 

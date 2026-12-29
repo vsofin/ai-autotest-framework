@@ -147,12 +147,32 @@ Runtime helpers (`ai_autotest_framework.runtime`): `define_page`, `run_case`,
 `apiFixture` are configured), `ctx.soft_assert(...)`, `ctx.known_bug(...)`,
 `ctx.wait_until(...)`, and `ctx.track_cleanup(callback)`. Registered cleanup
 callbacks run in LIFO order after `run_case` / `run_chain`, even on failure.
-Structured step data can be a JSON object or array (`| {"timeout": 10}`); the
-built-in generators include `Data.uuid()` and `Data.unique("prefix")`.
-`runtime.graphNavigation` generates standard `open-menu-*`, `open-page-*` and
+Structured step data can be a JSON object or array (`| {"timeout": 10}`); a
+token that starts with `{` or `[` must be valid JSON. The built-in generators
+include `Data.uuid()` and `Data.unique("prefix")`.
+
+`runtime.assertions` wires project providers into the context:
+`softAssert: { from, fn }` becomes `ctx.soft_assert(cond, bugs=[...], msg=...)`
+called as `fn(build, cond, bugs=[...], msg=...)`, `knownBug: { from, fn }`
+becomes `ctx.known_bug(bugs, msg=..., swallow=(AssertionError,))` called as
+`fn(build, bugs, msg=..., swallow=...)`. Without a provider `soft_assert`
+behaves like `assert` and `known_bug` swallows nothing; with a provider `build`
+is required. `from` must be a module path and `fn` an identifier.
+
+`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, or
+`false` to disable) generates standard `open-menu-*`, `open-page-*` and
 `page-*-opened` functions for the graph Page Object from node `url` / `menu`
-metadata. `atf code-lint` checks Page Objects for fixed sleeps and label-only
-literal checks.
+metadata; the helpers are imported from `runtime.graphImport` (default:
+`ai_autotest_framework.runtime`). The generated page carries an
+`atf-generated-sha256` fingerprint: `generate` rewrites it while it is
+untouched, keeps a hand-edited file, and `verify` reports the drift.
+
+`atf code-lint` checks Page Objects for `forbidden-sleep` (fixed delays),
+`weak-literal-check` (assertions that only look for a literal label, including
+`startswith` / `endswith` / `to_contain_text` / `to_have_text`) and
+`unreadable-file`; `lint.code.allow` suppresses entries by path relative to
+`pagesDir`, optionally `path:function`. Duplicate requirement codes are an
+error in every command.
 
 ### Graph policy, role matrix and lint rules in Python
 
@@ -247,6 +267,7 @@ atf optimal --config atf.config.py
 atf traceability --config atf.config.py
 atf results --config atf.config.py
 atf utr-lint --config atf.config.py
+atf code-lint --config atf.config.py
 ```
 
 File names for Python Page Objects are derived from the table id: dots and

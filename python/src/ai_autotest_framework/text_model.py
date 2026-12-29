@@ -56,15 +56,12 @@ def _parse_data_token(
     if not trimmed:
         return None
     if trimmed.startswith(("{", "[")):
+        # A token that starts with `{` or `[` is always a JSON object or array.
         try:
-            parsed = json.loads(trimmed)
+            return json.loads(trimmed)
         except ValueError:
             problems.append(f"{where}: invalid structured data {trimmed}")
             return trimmed
-        if isinstance(parsed, (dict, list)):
-            return parsed
-        problems.append(f"{where}: structured data must be an object or array")
-        return trimmed
     if trimmed.startswith('"'):
         try:
             parsed = json.loads(trimmed)

@@ -138,16 +138,23 @@ export function readRequirements(
     { catalog, problems }: { catalog?: EpicCatalog; problems?: string[] } = {},
 ): Map<string, RequirementRecord> {
     const map = new Map<string, RequirementRecord>();
+    const duplicates: string[] = [];
     for (const doc of readRequirementDocuments(dir, { catalog })) {
         for (const req of doc.requirements) {
             const previous = map.get(req.code);
-            if (previous && problems) {
-                problems.push(
+            if (previous) {
+                duplicates.push(
                     `${req.code}: duplicate requirement declared in ${previous.file}:${previous.line ?? "?"} and ${req.file}:${req.line ?? "?"}`,
                 );
             }
             map.set(req.code, req);
         }
+    }
+    if (duplicates.length) {
+        // Without a problems channel a duplicate code would silently resolve to
+        // the last declaration and produce wrong coverage/traceability data.
+        if (!problems) throw new Error(duplicates.join("; "));
+        problems.push(...duplicates);
     }
     return map;
 }

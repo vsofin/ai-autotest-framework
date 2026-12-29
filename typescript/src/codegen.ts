@@ -3,6 +3,7 @@
 // Parameterized by `ProjectConfig`: roles, fixtures and import paths come from
 // the project config, without hardcoding any specific project.
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
@@ -34,6 +35,43 @@ const PAGE_HEADER = (tableId: string) =>
     `// The function key is the step text slug (or an explicit #id); the stub message is the step text.\n`;
 
 const isDynamicUrl = (url: string): boolean => /[:<>\[]/.test(url);
+
+const FINGERPRINT_PREFIX = "// atf-generated-sha256: ";
+
+function fingerprint(text: string): string {
+    return createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex");
+}
+
+/// Add the content fingerprint of the generated page to its header.
+function withFingerprint(body: string): string {
+    const lines = body.split("\n");
+    let insertAt = 0;
+    for (let index = 0; index < lines.length; index += 1) {
+        if (!lines[index].startsWith("//")) break;
+        insertAt = index + 1;
+    }
+    lines.splice(insertAt, 0, `${FINGERPRINT_PREFIX}${fingerprint(body)}`);
+    return lines.join("\n");
+}
+
+function splitFingerprint(text: string): { digest: string | null; body: string } {
+    let digest: string | null = null;
+    const kept: string[] = [];
+    for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+        if (line.startsWith(FINGERPRINT_PREFIX)) {
+            digest = line.slice(FINGERPRINT_PREFIX.length).trim();
+            continue;
+        }
+        kept.push(line);
+    }
+    return { digest, body: kept.join("\n") };
+}
+
+/// True when the page still equals what the generator last wrote.
+function isUnmodifiedGenerated(text: string): boolean {
+    const { digest, body } = splitFingerprint(text);
+    return digest !== null && digest === fingerprint(body);
+}
 
 function escapeString(value: string): string {
     return JSON.stringify(value);
@@ -431,7 +469,9 @@ export function renderGraphPageStub(graph: ModelGraph, config: ProjectConfig): s
                   : [];
         if (!patterns.length) return null;
         const parts = patterns.map((url) => (url === "/" ? "/" : escapeRegex(url)));
-        return `(?:${parts.join("|")})(?:[/?#].*)?$`;
+        // The path must start right after the origin, so `/admin/orders` never
+        // satisfies a node whose url is `/orders`.
+        return `^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)?(?:${parts.join("|")})(?:[/?#].*)?$`;
     };
     if (nav) {
         for (const edge of graph.edges ?? []) {
@@ -461,18 +501,25 @@ export function renderGraphPageStub(graph: ModelGraph, config: ProjectConfig): s
     if (menuActions.size) helperImports.push("graphOpenMenu");
     if (pageActions.size) helperImports.push("graphOpenPage");
     if (pageChecks.size) helperImports.push("graphExpectPage");
-    const graphImport = (config.runtime as { graphImport?: string }).graphImport ?? runtime.pageImport;
+    const graphImport = config.runtime.graphImport ?? "ai-autotest-framework/runtime";
     const lines: string[] = [
         "// GENERATED state graph navigation. Do not edit: edit the graph/model",
         "// and run the generator (`generate`).",
-        helperImports.length
-            ? `import { definePage, ${helperImports.join(", ")} } from ${escapeString(graphImport)};`
-            : `import { definePage } from ${escapeString(runtime.pageImport)};`,
+    ];
+    if (helperImports.length && graphImport !== runtime.pageImport) {
+        lines.push(`import { definePage } from ${escapeString(runtime.pageImport)};`);
+        lines.push(`import { ${helperImports.join(", ")} } from ${escapeString(graphImport)};`);
+    } else if (helperImports.length) {
+        lines.push(`import { definePage, ${helperImports.join(", ")} } from ${escapeString(runtime.pageImport)};`);
+    } else {
+        lines.push(`import { definePage } from ${escapeString(runtime.pageImport)};`);
+    }
+    lines.push(
         `import { NotImplemented } from ${escapeString(runtime.stepImport)};`,
         "",
         "export const { actions, checks, action, check } = definePage();",
         "",
-    ];
+    );
     const waitMs = Number(nav?.menuWaitMs ?? 300);
     for (const key of actions.keys()) {
         const menu = menuActions.get(key);
@@ -505,7 +552,7 @@ export function renderGraphPageStub(graph: ModelGraph, config: ProjectConfig): s
         }
     }
     lines.push("");
-    return lines.join("\n");
+    return withFingerprint(lines.join("\n"));
 }
 
 function executionUsesData(execution: ModelExecution, caseById: Map<string, ModelCase>): boolean {
@@ -696,7 +743,7 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
         const graphText = renderGraphPageStub(graph, config);
         if (existsSync(pagePath)) {
             const current = readFileSync(pagePath, "utf8");
-            if (current.startsWith("// GENERATED state graph navigation")) {
+            if (current.startsWith("// GENERATED state graph navigation") && isUnmodifiedGenerated(current)) {
                 if (!sameText(current, graphText)) {
                     writeFileSync(pagePath, graphText, "utf8");
                     written.push(pagePath);
@@ -803,6 +850,16 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         if (!fullPageText) {
             drift.push(`missing graph Page Object: ${id}.ts`);
         } else {
+            if (
+                fullPageText.startsWith("// GENERATED state graph navigation") &&
+                !sameText(fullPageText, renderGraphPageStub(graph, config))
+            ) {
+                drift.push(
+                    isUnmodifiedGenerated(fullPageText)
+                        ? `${id}.ts: generated graph Page Object is out of date; run \`generate\``
+                        : `${id}.ts: generated graph Page Object was edited by hand; delete it or restore the generated version`,
+                );
+            }
             const declared = declaredPageKeys(fullPageText);
             for (const key of expected.actions.keys()) {
                 if (!declared.action.has(key)) drift.push(`${id}.ts: missing action("${key}")`);

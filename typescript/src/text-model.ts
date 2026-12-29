@@ -69,15 +69,13 @@ export function parseDataToken(
     const trimmed = raw.trim();
     if (!trimmed) return null;
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        // A token that starts with `{` or `[` is always a JSON object or array.
         try {
-            const parsed = JSON.parse(trimmed);
-            if (parsed !== null && typeof parsed === "object") return parsed;
+            return JSON.parse(trimmed);
         } catch {
             problems.push(`${where}: invalid structured data ${trimmed}`);
             return trimmed;
         }
-        problems.push(`${where}: structured data must be an object or array`);
-        return trimmed;
     }
     if (trimmed.startsWith('"')) {
         try {

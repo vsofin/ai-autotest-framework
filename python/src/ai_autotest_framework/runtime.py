@@ -54,6 +54,10 @@ class ResourceTracker:
     def __len__(self) -> int:
         return len(self._callbacks)
 
+    def count(self) -> int:
+        """Number of registered callbacks (parity with the TypeScript tracker)."""
+        return len(self._callbacks)
+
     def cleanup(self) -> None:
         callbacks, self._callbacks = list(reversed(self._callbacks)), []
         for callback in callbacks:
@@ -230,12 +234,12 @@ def graph_open_page(ctx: Any, url: str) -> None:
 def graph_expect_page(ctx: Any, pattern: str, *, timeout: float | None = None) -> None:
     """Assert that the current URL matches ``pattern`` (regex string)."""
     page = _ctx_page(ctx)
-    expect = ctx.get("expect") if hasattr(ctx, "get") else getattr(ctx, "expect", None)
-    if expect is not None:
-        expect(page).to_have_url(re.compile(pattern))
-        return
     compiled = re.compile(pattern)
     target = 10.0 if timeout is None else float(timeout)
+    expect = ctx.get("expect") if hasattr(ctx, "get") else getattr(ctx, "expect", None)
+    if expect is not None:
+        expect(page).to_have_url(compiled, timeout=target * 1000)
+        return
     if hasattr(ctx, "wait_until"):
         ctx.wait_until(lambda: compiled.search(page.url), timeout=target, msg=f"URL does not match {pattern!r}: {page.url}")
         return
@@ -338,13 +342,13 @@ def run_chain(
                 with subtests.test(msg=name):
                     try:
                         execute_segment(segment)
-                    except BaseException as error:  # noqa: BLE001 - keep the chain going
+                    except Exception as error:  # noqa: BLE001 - keep the chain going
                         failures.append((name, error))
                         raise
             else:
                 try:
                     execute_segment(segment)
-                except BaseException as error:  # noqa: BLE001 - isolate linked branches
+                except Exception as error:  # noqa: BLE001 - isolate linked branches
                     failures.append((name, error))
         if failures:
             details = "; ".join(f"{name}: {type(error).__name__}: {error}" for name, error in failures)

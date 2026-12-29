@@ -141,14 +141,29 @@ async function runStep(
 function buildPageContext(context: RunCaseContext): { page: any; [key: string]: unknown } {
     const { actions: _actions, checks: _checks, step: _step, softAssert, knownBug, ...rest } = context;
     const pageContext: { page: any; [key: string]: unknown } = { ...rest, page: context.page };
-    if (softAssert) {
-        pageContext.softAssert = (cond: unknown, options: Record<string, unknown> = {}) =>
-            softAssert(String(context.build ?? ""), cond, options);
-    }
-    if (knownBug) {
-        pageContext.knownBug = (bugs: unknown, options: Record<string, unknown> = {}) =>
-            knownBug(String(context.build ?? ""), bugs, options);
-    }
+    const requireBuild = (name: string): string => {
+        if (context.build === undefined || context.build === null) {
+            throw new Error(`ctx.${name} requires runtime.buildFixture in atf.config`);
+        }
+        return String(context.build);
+    };
+    pageContext.softAssert = (cond: unknown, options: Record<string, unknown> = {}) => {
+        if (!softAssert) {
+            if (!cond) throw new Error(typeof options.msg === "string" ? options.msg : "soft assertion failed");
+            return undefined;
+        }
+        return softAssert(requireBuild("softAssert"), cond, options);
+    };
+    pageContext.knownBug = (bugs: unknown, options: Record<string, unknown> = {}) => {
+        // Without a project provider nothing is swallowed.
+        if (!knownBug) return undefined;
+        return knownBug(requireBuild("knownBug"), bugs, options);
+    };
+    pageContext.trackCleanup = (callback: () => unknown) => trackCleanup(pageContext, callback);
+    pageContext.waitUntil = (
+        predicate: () => unknown,
+        options: { timeout?: number; interval?: number; msg?: string } = {},
+    ) => waitUntil(predicate, options);
     return pageContext;
 }
 
@@ -192,18 +207,18 @@ export async function runCase(data: CaseData, context: RunCaseContext): Promise<
 export async function runChain(data: CaseChainData, context: RunCaseContext): Promise<void> {
     const failures: Array<{ name: string; error: unknown }> = [];
     const resources = new ResourceTracker();
-    const baseContext = buildPageContext(context);
-    baseContext._resources = resources;
     try {
         for (const segment of data.segments ?? []) {
             const name = segment.name || "segment";
             const runSegment = async () => {
-                const segmentContext: { page: any; [key: string]: unknown } = {
-                    ...baseContext,
+                // Rebuild the context so `ctx.softAssert` / `ctx.knownBug` use the
+                // values of this segment instead of the chain defaults.
+                const segmentContext = buildPageContext({
+                    ...context,
                     ...(segment.context ?? {}),
-                    ...(segment.page !== undefined ? { page: segment.page } : { page: baseContext.page }),
-                    _resources: resources,
-                };
+                    ...(segment.page !== undefined ? { page: segment.page } : {}),
+                } as RunCaseContext);
+                segmentContext._resources = resources;
                 const actions = segment.actions ?? context.actions;
                 const checks = segment.checks ?? context.checks;
                 for (const modelStep of segment.steps ?? []) {
@@ -233,7 +248,7 @@ export async function runChain(data: CaseChainData, context: RunCaseContext): Pr
             const details = failures
                 .map(({ name, error }) => `${name}: ${error instanceof Error ? error.name : "Error"}: ${String(error)}`)
                 .join("; ");
-            throw new Error(`chain segment(s) failed (${failures.length}): ${details}`);
+            throw new Error(`chain segment(s) failed (${failures.length}): ${details}`, { cause: failures[0].error });
         }
     } finally {
         await resources.cleanup();
@@ -291,17 +306,19 @@ export async function graphExpectPage(
     const page = contextPage(ctx);
     const regex = new RegExp(pattern);
     const timeout = options.timeout ?? 10;
+    const currentUrl = () => (typeof page.url === "function" ? page.url() : String(page.url ?? ""));
     if (typeof page.waitForURL === "function") {
         try {
             await page.waitForURL(regex, { timeout: timeout * 1000 });
             return;
-        } catch {
-            // fall through to waitUntil for a clear message
+        } catch (error) {
+            // Only a timeout means "the URL never matched"; anything else is a real failure.
+            if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+            throw new Error(`URL does not match ${pattern}: ${currentUrl()}`, { cause: error });
         }
     }
-    const currentUrl = () => (typeof page.url === "function" ? page.url() : String(page.url ?? ""));
     await waitUntil(() => regex.test(currentUrl()), {
         timeout,
-        msg: `URL does not match ${pattern}`,
+        msg: `URL does not match ${pattern}: ${currentUrl()}`,
     });
 }

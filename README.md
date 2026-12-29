@@ -223,6 +223,7 @@ The parser reports problems with file and line. `atf parse` exits non-zero on pr
 | `atf manifest` | Requirements and cases manifest for CI and reporting. |
 | `atf results` | Latest run manifest from Allure results. |
 | `atf utr-lint` | Check requirement text against Simplified Technical English. |
+| `atf code-lint` | Check Page Object code for fixed sleeps and weak literal checks. |
 
 The global option `--config=<path>` (or `--config <path>`) selects the configuration file. Without it, `atf` looks for `atf.config.mjs`, `atf.config.js`, or `atf.config.ts` in the working directory (`atf.config.ts` requires Node 22.18+ or `tsx`). `--help`/`-h` and `--version`/`-v` are also available.
 
@@ -268,6 +269,37 @@ utr: {
 
 The `ru-utr` rule set (`RU-01`–`RU-09`) covers sentence length, semicolons, bureaucratisms, verb + verbal noun, passive voice, complex sentences, vague formulations, marketing words, and dangling conjunctions.
 
+### `atf code-lint`
+
+Static rules for Page Object code:
+
+```bash
+npx atf code-lint            # findings on stdout, summary on stderr
+npx atf code-lint --json
+```
+
+- `forbidden-sleep` — a fixed delay (`waitForTimeout`, `sleep`) instead of an explicit condition.
+- `weak-literal-check` — a `check` whose assertions only look for a literal label (`"x" in value`, `value.includes("x")`, `toContainText("x")`) instead of the actual field or state value.
+- `unreadable-file` — a Page Object the linter cannot read or parse.
+
+Exit code 1 when there is at least one finding. `lint.code.allow` in the project config suppresses entries by path relative to `pagesDir`, optionally per function:
+
+```js
+lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
+```
+
+### Runtime context and graph navigation
+
+Generated specs pass the project fixtures into the Page Object context:
+
+- `runtime.buildFixture` / `runtime.apiFixture` provide `ctx.build` / `ctx.api`.
+- `runtime.assertions` injects `ctx.softAssert(cond, options)` and `ctx.knownBug(bugs, options)`. Without a provider `softAssert` behaves like `assert` and `knownBug` swallows nothing; with a provider `build` is required.
+- `ctx.waitUntil(predicate, { timeout, interval, msg })` polls until the predicate is truthy; `ctx.trackCleanup(callback)` (or `trackCleanup(ctx, callback)`) registers teardown that runs LIFO after `runCase` / `runChain`, even when a step fails.
+- Step data after `|` may be a JSON object or array (`| {"timeout": 10}`); a token that starts with `{` or `[` must be valid JSON.
+
+`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, or `false` to disable) generates `open-menu-*`, `open-page-*` and `page-*-opened` functions from the node `url` / `menu` metadata; the helpers come from `runtime.graphImport` (default: the package runtime entry). The generated graph Page Object carries an `atf-generated-sha256` fingerprint: `generate` rewrites it while it is untouched, keeps a hand-edited file, and `verify` reports the drift.
+
+Duplicate requirement codes are an error in every command, not only in `atf check`.
 ## Requirement documents
 
 Requirements are Markdown tables:

@@ -169,7 +169,9 @@ function inspectBody(node: ts.Node): {
 
 function functionContract(fn: ts.Node): { acceptsData: boolean; requiresData: boolean } {
     const parameters = (fn as ts.FunctionLikeDeclaration).parameters;
-    if (!parameters || parameters.length < 2) return { acceptsData: false, requiresData: false };
+    if (!parameters) return { acceptsData: false, requiresData: false };
+    if (parameters.length === 1 && parameters[0].dotDotDotToken) return { acceptsData: true, requiresData: false };
+    if (parameters.length < 2) return { acceptsData: false, requiresData: false };
     const second = parameters[1];
     const required = !second.questionToken && !second.initializer && !second.dotDotDotToken;
     return { acceptsData: true, requiresData: required };

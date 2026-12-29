@@ -160,15 +160,22 @@ def read_requirements(
     problems: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
+    duplicates: list[str] = []
     for document in read_requirement_documents(directory, catalog):
         for requirement in document["requirements"]:
             code = requirement["code"]
             previous = result.get(code)
-            if previous is not None and problems is not None:
+            if previous is not None:
                 old_pos = f"{previous.get('file', '?')}:{previous.get('line', '?')}"
                 new_pos = f"{requirement.get('file', '?')}:{requirement.get('line', '?')}"
-                problems.append(f"{code}: duplicate requirement declared in {old_pos} and {new_pos}")
+                duplicates.append(f"{code}: duplicate requirement declared in {old_pos} and {new_pos}")
             result[code] = requirement
+    if duplicates:
+        # Without a problems channel a duplicate code would silently resolve to
+        # the last declaration and produce wrong coverage/traceability data.
+        if problems is None:
+            raise ValueError("; ".join(duplicates))
+        problems.extend(duplicates)
     return result
 
 

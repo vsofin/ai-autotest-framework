@@ -298,7 +298,7 @@ export { GENERATORS };
 export const Data = createData({ emailDomain: "my-project.test" });
 ```
 
-Экспортируемые значения: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `diffLine`, `runCase`, `runChain`, `NotImplemented`, `definePage`; экспортируемые типы: `DataOptions`, `CaseData`, `CaseChainData`, `CaseSegmentData`, `CaseStepData`, `RunCaseContext`, `StepBody`, `PageRegistry`. `definePage()` возвращает реестр actions/checks, который используют сгенерированные заготовки Page Object (паритет с Python `define_page`). Точка входа — **только для Node** (не browser-entry), так как `data.ts` использует `node:crypto` и `process.env`. Приоритет домена почты в `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, при общем счётчике `serial` на процесс. Функции парсера (`resolveKeys`, `isRedundantId`) остаются в корневом экспорте.
+Экспортируемые значения: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `diffLine`, `runCase`, `runChain`, `NotImplemented`, `definePage`, `ResourceTracker`, `graphOpenMenu`, `graphOpenPage`, `graphExpectPage`, `trackCleanup`, `waitUntil`; экспортируемые типы: `DataOptions`, `CaseData`, `CaseChainData`, `CaseSegmentData`, `CaseStepData`, `RunCaseContext`, `StepBody`, `PageRegistry`. `definePage()` возвращает реестр actions/checks, который используют сгенерированные заготовки Page Object (паритет с Python `define_page`). Точка входа — **только для Node** (не browser-entry), так как `data.ts` использует `node:crypto` и `process.env`. Приоритет домена почты в `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, при общем счётчике `serial` на процесс. Функции парсера (`resolveKeys`, `isRedundantId`) остаются в корневом экспорте.
 
 Парсер сообщает проблемы с файлом и строкой. `atf parse` завершается с ненулевым кодом при проблемах и не трогает существующий `model.json`, а `atf generate` не работает с битой моделью.
 
@@ -318,6 +318,7 @@ export const Data = createData({ emailDomain: "my-project.test" });
 | `atf manifest` | Манифест требований и кейсов для CI и отчётности. |
 | `atf results` | Манифест последнего прогона из результатов Allure. |
 | `atf utr-lint` | Проверка текста требований по Simplified Technical English. |
+| `atf code-lint` | Проверка кода Page Object на фиксированные ожидания и слабые проверки по литералу. |
 
 Глобальная опция `--config=<path>` (или `--config <path>`) выбирает файл конфигурации. Без неё `atf` ищет в рабочем каталоге `atf.config.mjs`, `atf.config.js` или `atf.config.ts` (`atf.config.ts` требует Node 22.18+ или `tsx`). Также доступны `--help`/`-h` и `--version`/`-v`.
 
@@ -363,6 +364,37 @@ utr: {
 
 Набор `ru-utr` (`RU-01`–`RU-09`) проверяет длину предложения, точку с запятой, канцеляризмы, глагол с отглагольным существительным, пассивный залог, сложные предложения, расплывчатые формулировки, маркетинговые слова и висячий союз.
 
+### `atf code-lint`
+
+Статические правила для кода Page Object:
+
+```bash
+npx atf code-lint            # находки в stdout, сводка в stderr
+npx atf code-lint --json
+```
+
+- `forbidden-sleep` — фиксированная задержка (`waitForTimeout`, `sleep`) вместо явного условия.
+- `weak-literal-check` — `check`, который ищет только литерал-метку (`"x" in value`, `value.includes("x")`, `toContainText("x")`), а не фактическое значение поля или состояния.
+- `unreadable-file` — Page Object, который линтер не может прочитать или разобрать.
+
+Код выхода 1, если есть хотя бы одна находка. `lint.code.allow` в конфигурации проекта подавляет записи по пути относительно `pagesDir`, при необходимости — по конкретной функции:
+
+```js
+lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
+```
+
+### Контекст рантайма и graph-навигация
+
+Сгенерированные спеки передают фикстуры проекта в контекст Page Object:
+
+- `runtime.buildFixture` / `runtime.apiFixture` дают `ctx.build` / `ctx.api`.
+- `runtime.assertions` подключает `ctx.softAssert(cond, options)` и `ctx.knownBug(bugs, options)`. Без провайдера `softAssert` ведёт себя как `assert`, а `knownBug` ничего не подавляет; с провайдером обязателен `build`.
+- `ctx.waitUntil(predicate, { timeout, interval, msg })` опрашивает предикат до истинного значения; `ctx.trackCleanup(callback)` (или `trackCleanup(ctx, callback)`) регистрирует очистку, которая выполняется в обратном порядке (LIFO) после `runCase` / `runChain`, даже если шаг упал.
+- Данные шага после `|` могут быть JSON-объектом или массивом (`| {"timeout": 10}`); токен, начинающийся с `{` или `[`, обязан быть валидным JSON.
+
+`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, либо `false`, чтобы отключить) генерирует функции `open-menu-*`, `open-page-*` и `page-*-opened` по метаданным узла (`url`, `menu`); хелперы импортируются из `runtime.graphImport` (по умолчанию — точка входа рантайма пакета). Сгенерированный graph Page Object несёт отпечаток `atf-generated-sha256`: `generate` перезаписывает его, пока файл не меняли руками, ручные правки сохраняет, а `verify` сообщает о расхождении.
+
+Дубликаты кодов требований — ошибка во всех командах, а не только в `atf check`.
 ## Документы требований
 
 Требования — это Markdown-таблицы:

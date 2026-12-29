@@ -7,6 +7,8 @@ Object modules register actions/checks through the lightweight runtime registry
 
 from __future__ import annotations
 
+import hashlib
+
 import json
 import re
 from pathlib import Path
@@ -122,9 +124,13 @@ def _add_unique_fixtures(fixtures: list[str], extra: list[str]) -> None:
 def _append_unique_kwargs(keyword_args: list[tuple[str, str]], extra: list[tuple[str, str]]) -> None:
     existing = {name for name, _ in keyword_args}
     for name, value in extra:
-        if name not in existing:
-            keyword_args.append((name, value))
-            existing.add(name)
+        if name in existing:
+            raise ValueError(
+                f'atf: the generated spec would repeat the context key "{name}". '
+                "Rename the fixture in the project configuration."
+            )
+        keyword_args.append((name, value))
+        existing.add(name)
 
 
 def render_spec(table: dict[str, Any], cases: list[dict[str, Any]], config: dict[str, Any]) -> str:
@@ -353,8 +359,42 @@ def expected_graph_keys(graph: dict[str, Any]) -> dict[str, dict[str, str]]:
 GRAPH_NAV_HEADER = (
     "# GENERATED state graph navigation. Do not edit: edit the graph/model\n"
     "# and run the generator (`generate`).\n"
-    "# ruff: noqa\n"
 )
+FINGERPRINT_PREFIX = "# atf-generated-sha256: "
+
+
+def _fingerprint(text: str) -> str:
+    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def _with_fingerprint(body: str) -> str:
+    """Add the content fingerprint of the generated page to its header."""
+    lines = body.split("\n")
+    insert_at = 0
+    for index, line in enumerate(lines):
+        if not line.startswith("#"):
+            break
+        insert_at = index + 1
+    lines.insert(insert_at, f"{FINGERPRINT_PREFIX}{_fingerprint(body)}")
+    return "\n".join(lines)
+
+
+def _split_fingerprint(text: str) -> tuple[str | None, str]:
+    """Return the stored fingerprint and the text without the fingerprint line."""
+    digest: str | None = None
+    kept: list[str] = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if line.startswith(FINGERPRINT_PREFIX):
+            digest = line[len(FINGERPRINT_PREFIX):].strip()
+            continue
+        kept.append(line)
+    return digest, "\n".join(kept)
+
+
+def _is_unmodified_generated(text: str) -> bool:
+    """True when the page still equals what the generator last wrote."""
+    digest, body = _split_fingerprint(text)
+    return digest is not None and digest == _fingerprint(body)
 
 
 def _graph_navigation_config(config: dict[str, Any]) -> dict[str, Any] | None:
@@ -381,7 +421,9 @@ def _graph_url_pattern(node_id: str, node: dict[str, Any], nav: dict[str, Any]) 
     for url in urls:
         text = str(url)
         parts.append("/" if text == "/" else re.escape(text))
-    return "(?:" + "|".join(parts) + r")(?:[/?#].*)?$"
+    # The path must start right after the origin, so `/admin/orders` never
+    # satisfies a node whose url is `/orders`.
+    return r"^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)?" + "(?:" + "|".join(parts) + r")(?:[/?#].*)?$"
 
 
 def _python_fn_suffix(key: str) -> str:
@@ -391,7 +433,7 @@ def _python_fn_suffix(key: str) -> str:
 def render_graph_page_stub(graph: dict[str, Any], config: dict[str, Any]) -> str:
     runtime = config.get("runtime") or {}
     page_import = runtime.get("pageImport", "ai_autotest_framework.runtime")
-    graph_import = runtime.get("graphImport", page_import)
+    graph_import = runtime.get("graphImport") or "ai_autotest_framework.runtime"
     expected = expected_graph_keys(graph)
     nav = _graph_navigation_config(config)
     nodes = {str(node.get("id")): node for node in graph.get("nodes", [])}
@@ -425,9 +467,13 @@ def render_graph_page_stub(graph: dict[str, Any], config: dict[str, Any]) -> str
         helper_imports.append("graph_open_page")
     if page_checks:
         helper_imports.append("graph_expect_page")
-    lines: list[str] = [GRAPH_NAV_HEADER.rstrip("\n")]
-    if menu_actions or page_actions or page_checks:
-        lines.append(f"from {graph_import} import define_page, {', '.join(helper_imports)}")
+    lines: list[str] = [GRAPH_NAV_HEADER.rstrip("\n"), "# ruff: noqa"]
+    if helper_imports:
+        if graph_import == page_import:
+            lines.append(f"from {page_import} import define_page, {', '.join(helper_imports)}")
+        else:
+            lines.append(f"from {page_import} import define_page")
+            lines.append(f"from {graph_import} import {', '.join(helper_imports)}")
     else:
         lines.append(f"from {page_import} import define_page")
     lines.extend(["", "actions, checks, action, check = define_page()", ""])
@@ -455,14 +501,14 @@ def render_graph_page_stub(graph: dict[str, Any], config: dict[str, Any]) -> str
     for key in expected["checks"]:
         index += 1
         if key in page_checks and nav is not None:
-            lines.append(f'@check({_escape(key)})')
+            lines.append(f'@check({_escape(key)})')             
             lines.append(f"def _c_{index}_{_python_fn_suffix(key)}(ctx, data=None):")
             lines.append(f"    graph_expect_page(ctx, {_escape(page_checks[key])})")
             lines.append("")
         else:
             lines.append(_render_stub("check", key, index).rstrip("\n"))
             lines.append("")
-    return "\n".join(lines).rstrip("\n") + "\n"
+    return _with_fingerprint("\n".join(lines).rstrip("\n") + "\n")
 
 
 def _execution_uses_data(execution: dict[str, Any], case_by_id: dict[str, dict[str, Any]]) -> bool:
@@ -747,7 +793,9 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
             written.append(str(graph_page_path))
         else:
             existing_text = graph_page_path.read_text(encoding="utf-8")
-            if existing_text.startswith("# GENERATED state graph navigation"):
+            if existing_text.startswith("# GENERATED state graph navigation") and _is_unmodified_generated(
+                existing_text
+            ):
                 if not same_text(existing_text, graph_text):
                     graph_page_path.write_text(graph_text, encoding="utf-8", newline="\n")
                     written.append(str(graph_page_path))
@@ -846,7 +894,18 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
         if not graph_page_path.exists():
             drift.append(f"missing graph Page Object: {graph_stem}.py")
         else:
-            declared = declared_page_keys(graph_page_path.read_text(encoding="utf-8"))
+            existing_graph_text = graph_page_path.read_text(encoding="utf-8")
+            if existing_graph_text.startswith("# GENERATED state graph navigation") and not same_text(
+                existing_graph_text, render_graph_page_stub(graph, config)
+            ):
+                if _is_unmodified_generated(existing_graph_text):
+                    drift.append(f"{graph_stem}.py: generated graph Page Object is out of date; run `generate`")
+                else:
+                    drift.append(
+                        f"{graph_stem}.py: generated graph Page Object was edited by hand; "
+                        "delete it or restore the generated version"
+                    )
+            declared = declared_page_keys(existing_graph_text)
             for key in expected_graph["actions"]:
                 if key not in declared["action"]:
                     drift.append(f'{graph_stem}.py: missing action("{key}")')
@@ -869,7 +928,7 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
                         graph_check_usage.setdefault(key, set()).update(flags)
             drift.extend(
                 _contract_problems(
-                    graph_page_path.read_text(encoding="utf-8"),
+                    existing_graph_text,
                     f"{graph_stem}.py",
                     graph_action_usage,
                     graph_check_usage,

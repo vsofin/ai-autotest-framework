@@ -345,6 +345,8 @@ export interface ProjectRuntime {
     dataImport?: string;
     /// Module of `definePage` (default: the package runtime entry).
     pageImport?: string;
+    /// Module of the graph navigation helpers (default: the package runtime entry).
+    graphImport?: string;
     /// Fixtures every generated test receives (default: `["page"]`).
     baseFixtures?: string[];
     /// Module prefix of the generated Page Objects (default: `pagesDir` relative to `specsDir`).
@@ -387,6 +389,8 @@ export interface ProjectConfig {
     modelSource: ModelSource;
     app: AppCodeAdapter;
     utr?: UtrConfig;
+    /// Static code lint options for `atf code-lint`.
+    lint?: { code?: { allow?: string[] } };
     /// Additional `Data.<name>(...)` generator names (beyond the built-ins).
     dataGenerators?: readonly string[];
     llm?: {

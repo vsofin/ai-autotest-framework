@@ -133,7 +133,7 @@ test("code lint detects fixed sleeps and weak literal checks", () => {
     writeFileSync(
         join(pages, "demo.ts"),
         'action("slow", async (ctx) => { await ctx.page.waitForTimeout(100); });\n' +
-            'check("weak", async (ctx) => { assert.ok("field" in ctx.page.locator("body").innerText()); });\n',
+            'check("weak", async (ctx) => { assert.ok((await ctx.page.locator("body").innerText()).includes("field")); });\n',
     );
     const findings = analyzeCode({ paths: { pagesDir: pages } } as never);
     assert.deepEqual(new Set(findings.map((item) => item.rule)), new Set(["forbidden-sleep", "weak-literal-check"]));
