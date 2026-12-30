@@ -12,6 +12,7 @@ from .coverage import implemented_keys, read_model_json
 from .graph import graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
+from .page_ast import load_assertion_helpers, page_object_id
 from .requirements import read_deferred, read_epic_catalog, read_requirements, read_retired
 from .text import diff_line, same_text
 
@@ -37,6 +38,7 @@ def build_traceability(
     results: dict[str, Any],
     retired: dict[str, str],
     pages_dir: str,
+    page_helper_dirs: list[str] | None = None,
 ) -> dict[str, Any]:
     links: list[dict[str, str]] = []
     problems: list[str] = []
@@ -59,14 +61,18 @@ def build_traceability(
         if code in known:
             problems.append(f"retired code {code} is declared again in requirements documents")
 
+    assertion_helpers = load_assertion_helpers(page_helper_dirs)
+    tables_by_id = {table["id"]: table for table in model.get("tables", [])}
     page_keys: dict[str, dict[str, set[str]]] = {}
     for table in model.get("tables", []):
-        page_keys[table["id"]] = implemented_keys(read_page_text(pages_dir, table["id"]))
+        page_id = page_object_id(table["id"], tables_by_id)
+        if page_id not in page_keys:
+            page_keys[page_id] = implemented_keys(read_page_text(pages_dir, page_id), assertion_helpers)
+        page_keys[table["id"]] = page_keys[page_id]
     for graph in model_graphs(model):
         graph_stem = graph_page_id(graph)
-        page_keys[graph_stem] = implemented_keys(read_page_text(pages_dir, graph_stem))
+        page_keys[graph_stem] = implemented_keys(read_page_text(pages_dir, graph_stem), assertion_helpers)
     route_keys = route_keys_by_case(model)
-    tables_by_id = {table["id"]: table for table in model.get("tables", [])}
     graphs = model.get("graphs") or []
     fallback_graph_id = (model.get("graph") or {}).get("id") or (
         graphs[0].get("id") if len(graphs) == 1 else None
@@ -74,6 +80,7 @@ def build_traceability(
 
     for item in model.get("tc", []):
         page = page_keys.get(item.get("table", ""), {"action": set(), "check": set()})
+        page_name = page_object_id(str(item.get("table", "")), tables_by_id)
         for step in item.get("steps", []):
             step_id = f"step:{item['id']}#{key_of(step)}"
             links.append({"type": "has-step", "from": f"case:{item['id']}", "to": step_id})
@@ -82,7 +89,7 @@ def build_traceability(
                 links.append({"type": "implemented-by", "from": step_id, "to": f"action:{action_key}"})
             else:
                 links.append({"type": "missing", "from": step_id, "to": f"action:{action_key}"})
-                gaps.append(f"step {item['id']}/{action_key} has no Page function in {item['table']}.py")
+                gaps.append(f"step {item['id']}/{action_key} has no Page function in {page_name}.py")
             for expect in step.get("expects", []):
                 expect_id = f"{step_id}/check#{key_of(expect)}"
                 links.append({"type": "verified-by", "from": step_id, "to": expect_id})
@@ -91,7 +98,7 @@ def build_traceability(
                     links.append({"type": "implemented-by", "from": expect_id, "to": f"check:{check_key}"})
                 else:
                     links.append({"type": "missing", "from": expect_id, "to": f"check:{check_key}"})
-                    gaps.append(f"expectation {item['id']}/{check_key} has no check in {item['table']}.py")
+                    gaps.append(f"expectation {item['id']}/{check_key} has no check in {page_name}.py")
 
     # Route steps of a state graph: they run through the graph Page Object.
     for item in model.get("tc", []):
@@ -177,6 +184,7 @@ def collect_traceability(config: dict[str, Any]) -> dict[str, Any] | None:
         results=read_run_results(paths["resultsJson"]),
         retired=read_retired(paths["retired"]),
         pages_dir=paths["pagesDir"],
+        page_helper_dirs=paths.get("pageHelperDirs") or [],
     )
 
 

@@ -282,7 +282,7 @@ export function parseTextModelFile(
                 else if (key === "kind" || key === "table-kind" || key === "table_kind") tableKind = val.trim().toLowerCase();
                 else if (key === "route") tableRoute = val.trim();
                 else if (key === "graph" || key === "graph-id" || key === "graph_id") tableGraph = val.trim();
-                else if (key === "page-object" || key === "page_object" || key === "pageobject" || key === "page") {
+                else if (key === "page-object" || key === "page_object" || key === "pageobject") {
                     tablePageObject = val.trim();
                 }
                 else if (key === "role" || key === "roles") {

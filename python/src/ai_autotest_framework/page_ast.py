@@ -225,11 +225,10 @@ class _BodyInspector(ast.NodeVisitor):
                     for arg in node.args:
                         self.visit(arg)
                     return
+            # Only explicit `@assertion` helpers count for method calls: a name
+            # like `page.is_visible()` must not match a same-file helper.
             if matcher in self.assertion_helpers:
                 self.assertions += 1
-            else:
-                # Resolve same-file helper methods too (self.helper(), helper_obj.method()).
-                self.called_identifiers.add(matcher)
         if isinstance(node.func, ast.Name):
             name = node.func.id
             if name == "expect":

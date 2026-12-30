@@ -202,12 +202,18 @@ def _corpus_has_term(corpus: str, term: str) -> bool:
     return any(word == term or (len(stem) >= 4 and word.startswith(stem)) for word in words)
 
 
-def _or_branch_terms(text: str, pattern: re.Pattern[str]) -> list[str]:
-    match = pattern.search(text)
+def _or_branch_terms(scan_text: str, text: str, pattern: re.Pattern[str]) -> list[str]:
+    """Terms around a bare "or": the marker is located in the masked text, the words come from the original one."""
+    match = pattern.search(scan_text)
     if not match:
         return []
-    left = _meaningful_tokens(text[: match.start()])
-    right = _meaningful_tokens(text[match.end() :])
+    # The marker itself, without the whitespace runs that may cover masked
+    # literals in `scan_text`: the offsets stay valid in the original text.
+    raw = match.group(0)
+    start = match.start() + len(raw) - len(raw.lstrip())
+    end = start + len(raw.strip())
+    left = _meaningful_tokens(text[:start])
+    right = _meaningful_tokens(text[end:])
     terms: list[str] = []
     left_term = _adjacent_term(left, len(left) - 1, -1)
     right_term = _adjacent_term(right, 0, 1)
@@ -218,8 +224,9 @@ def _or_branch_terms(text: str, pattern: re.Pattern[str]) -> list[str]:
     return terms
 
 
-def _condition_terms(text: str, pattern: re.Pattern[str]) -> list[str]:
-    match = pattern.search(text)
+def _condition_terms(scan_text: str, text: str, pattern: re.Pattern[str]) -> list[str]:
+    """Terms after a conditional marker: located in the masked text, words from the original one."""
+    match = pattern.search(scan_text)
     if not match:
         return []
     tail = re.split(r"[,.;:]", text[match.end() :], maxsplit=1)[0] or ""
@@ -227,7 +234,7 @@ def _condition_terms(text: str, pattern: re.Pattern[str]) -> list[str]:
 
 
 NEGATIVE_SIGNAL = _word(
-    r"not|cannot|can't|never|disabl(?:e|es|ed)|hidden|forbidden|denied|reject(?:s|ed)?|error|invalid|empty|missing|"
+    r"not|cannot|can't|never|disabled|hidden|forbidden|denied|reject(?:s|ed)?|error|invalid|empty|missing|"
     r"no\s+access|read[\s-]?only|does\s+not|without|absent"
 )
 BOUNDARY_EXPLICIT_SIGNAL = _word(
@@ -310,7 +317,7 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
     cond_match = cond_pattern.search(scan_text)
 
     if has_or:
-        terms = _or_branch_terms(scan_text, or_pattern)
+        terms = _or_branch_terms(scan_text, text, or_pattern)
         obligation: Obligation = {
             "kind": "branches",
             "cue": " / ".join(quoted[:4]) if len(quoted) >= 2 else 'alternative "or"',
@@ -322,7 +329,7 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
     elif has_branch_context and len(quoted) >= 2:
         obligations.append({"kind": "branches", "cue": " / ".join(quoted[:4]), "covered": False})
     elif cond_match:
-        terms = _condition_terms(scan_text, cond_pattern)
+        terms = _condition_terms(scan_text, text, cond_pattern)
         obligation = {
             "kind": "branches",
             "cue": f'condition "{cond_match.group(0).strip().lower()}"',

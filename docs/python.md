@@ -58,7 +58,7 @@ config = define_config(
         "specsDir": "e2e/specs",
         "pagesDir": "e2e/pages",
         "testIdScanDirs": ["e2e/pages"],       # where generated/hand-written Page Objects live
-        "pageHelperDirs": ["../helpers"],      # optional: @assertion helpers and code-lint scope
+        "pageHelperDirs": ["e2e/helpers"],       # optional: @assertion helpers and code-lint scope
     },
     roles=[
         {"sheet": "Guest", "reqRole": "guest", "fixture": "page"},
@@ -88,7 +88,7 @@ config = define_config(
             "collapseButton": "Collapse",
             "urlAliases": {"dashboard": ["/", "/dashboard"]},
             "readySelectors": {"dashboard": ".dashboard"},
-            "readyTimeout": 10,
+            "readyTimeout": 10,                  # seconds; readySelectors override a node ready
         },
     },
     app={
@@ -174,12 +174,13 @@ carries an `atf-generated-sha256` fingerprint: `generate` rewrites it while it
 is untouched, keeps a hand-edited file, and `verify` reports the drift.
 
 A table may set `page-object: <table-id>` to reuse another table's Page Object
-module (several tables on one UI page). Helper functions/methods marked with
-`@assertion` (from `ai_autotest_framework.runtime`) in `pageHelperDirs` count as
-real checks when called from a Page Object; a dynamically registered Page
-Object may declare `PAGE_ACTIONS` / `PAGE_CHECKS` to suppress stubs and drift.
-UTR obligation extraction ignores inline code and quoted literals and honours
-`utr.ignorePatterns`.
+module (several tables on one UI page). Helper methods marked with `@assertion`
+(or `@assertion()`) from `ai_autotest_framework.runtime` in `pageHelperDirs`
+count as real checks when called from a Page Object; only marked helpers count
+for method calls. A dynamically registered Page Object may declare
+`PAGE_ACTIONS` / `PAGE_CHECKS` to suppress stubs and drift for the keys the
+model uses. UTR obligation extraction ignores inline code and quoted literals
+and honours `utr.ignorePatterns`; branch terms still come from the original text.
 
 `atf code-lint` checks Page Objects and `pageHelperDirs` for `forbidden-sleep`
 (fixed delays), `weak-literal-check` (assertions that only look for a literal

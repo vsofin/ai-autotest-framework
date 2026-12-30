@@ -7,7 +7,7 @@
 // function (or its registry key) for the other rules.
 
 import { existsSync, readFileSync } from "node:fs";
-import { relative, sep } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import ts from "typescript";
 
 import { walkFiles } from "./page-ast.js";
@@ -166,35 +166,51 @@ function inspectFile(file: string): CodeLintFinding[] {
     return findings;
 }
 
+/// A relative path that stays inside its base directory: not `..`, not a
+/// parent, not absolute (another drive on Windows).
+function isInside(rel: string): boolean {
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 export function analyzeCode(config: ProjectConfig): CodeLintFinding[] {
     const pagesDir = config.paths.pagesDir;
     const scanDirs = [pagesDir, ...(config.paths.pageHelperDirs ?? [])];
     // `lint.code.allow` entries are `<path>` (whole file) or `<path>:<function>`.
     const allow = new Set((config.lint?.code?.allow ?? []).map((item) => String(item)));
-    const findings: CodeLintFinding[] = [];
-    const seen = new Set<string>();
+    // Candidate allow paths of every scanned file: relative to each directory
+    // that contains it and to `pagesDir`. All candidates are collected before
+    // the first visit, so a helper directory nested in `pagesDir` keeps both.
+    const candidatesByFile = new Map<string, string[]>();
+    const addCandidate = (file: string, candidate: string) => {
+        const list = candidatesByFile.get(file);
+        if (!list) candidatesByFile.set(file, [candidate]);
+        else if (!list.includes(candidate)) list.push(candidate);
+    };
     for (const scanDir of scanDirs) {
         if (!existsSync(scanDir)) continue;
-        for (const file of walkFiles(scanDir, ".ts")) {
-            if (seen.has(file)) continue;
-            seen.add(file);
-            const candidates = [relative(scanDir, file).split(sep).join("/")];
-            if (existsSync(pagesDir)) {
-                const relPages = relative(pagesDir, file).split(sep).join("/");
-                if (!relPages.startsWith("..")) candidates.push(relPages);
+        for (const file of walkFiles(scanDir, [".ts", ".tsx"])) {
+            addCandidate(file, relative(scanDir, file).split(sep).join("/"));
+        }
+    }
+    if (existsSync(pagesDir)) {
+        for (const file of candidatesByFile.keys()) {
+            const relPages = relative(pagesDir, file).split(sep).join("/");
+            if (isInside(relPages)) addCandidate(file, relPages);
+        }
+    }
+    const findings: CodeLintFinding[] = [];
+    for (const [file, candidates] of candidatesByFile) {
+        for (const item of inspectFile(file)) {
+            if (
+                candidates.some(
+                    (candidate) =>
+                        allow.has(candidate) ||
+                        (item.function && allow.has(`${candidate}:${item.function}`)),
+                )
+            ) {
+                continue;
             }
-            for (const item of inspectFile(file)) {
-                if (
-                    candidates.some(
-                        (candidate) =>
-                            allow.has(candidate) ||
-                            (item.function && allow.has(`${candidate}:${item.function}`)),
-                    )
-                ) {
-                    continue;
-                }
-                findings.push(item);
-            }
+            findings.push(item);
         }
     }
     return findings;

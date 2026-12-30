@@ -67,15 +67,21 @@ class ResourceTracker:
                 warnings.warn(f"ATF cleanup callback failed: {error!r}", RuntimeWarning, stacklevel=2)
 
 
-def assertion(func: Callable[..., Any]) -> Callable[..., Any]:
+def assertion(func: Callable[..., Any] | None = None) -> Any:
     """Mark a Page Object helper as assertion-bearing for static analysis.
 
-    Decorate reusable helpers in another module with ``@assertion``; the AST
-    analyzer then counts calls such as ``self.check_created()`` or
+    Decorate reusable helpers in another module with ``@assertion`` (or the
+    factory form ``@assertion()``); the AST analyzer then counts calls such as
     ``helper.check_created()`` as real checks instead of weak ones.
     """
-    setattr(func, "__atf_assertion__", True)
-    return func
+
+    def mark(target: Callable[..., Any]) -> Callable[..., Any]:
+        setattr(target, "__atf_assertion__", True)
+        return target
+
+    if func is None:
+        return mark
+    return mark(func)
 
 
 def wait_until(
@@ -130,10 +136,7 @@ def wait_for(
     waiter = getattr(target, "wait_for", None)
     if waiter is None:
         raise TypeError("wait_for expects a callable, a CSS selector or a Playwright locator")
-    try:
-        return waiter(state=state, timeout=float(timeout) * 1000)
-    except TypeError:
-        return waiter(timeout=float(timeout) * 1000)
+    return waiter(state=state, timeout=float(timeout) * 1000)
 
 
 class PageContext:

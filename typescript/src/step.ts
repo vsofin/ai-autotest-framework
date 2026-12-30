@@ -50,8 +50,12 @@ export type StepBody = (context: { page: any; [key: string]: unknown }, data?: a
 
 /// Mark a reusable Page Object helper as assertion-bearing for static analysis.
 /// The TypeScript analyzer recognizes `@assertion` decorators / `assertion(fn)`
-/// wrappers and counts calls to them as real checks.
-export function assertion<T extends (...args: any[]) => any>(fn: T): T {
+/// wrappers and counts calls to them as real checks. The factory form
+/// `@assertion()` returns an identity decorator and marks helpers the same way.
+export function assertion<T extends (...args: any[]) => any>(fn: T): T;
+export function assertion(): <T extends (...args: any[]) => any>(fn: T) => T;
+export function assertion(fn?: (...args: any[]) => any): any {
+    if (fn === undefined) return <T extends (...args: any[]) => any>(target: T): T => target;
     return fn;
 }
 
@@ -135,6 +139,36 @@ export async function waitUntil<T>(
     }
 }
 
+/// Wait for a callable, a CSS selector or a Playwright locator (parity with
+/// the Python `wait_for`). `pageOrCtx` is a Playwright page or a context that
+/// exposes `page`; `timeout` and `interval` are in seconds.
+export async function waitFor(
+    pageOrCtx: unknown,
+    target: unknown,
+    options: { state?: string; timeout?: number; interval?: number; msg?: string } = {},
+): Promise<unknown> {
+    if (typeof target === "function") {
+        return waitUntil(target as () => unknown, options);
+    }
+    const holder = pageOrCtx as { page?: any; get?: (key: string) => unknown } | null | undefined;
+    let page: any = holder && typeof holder === "object" && "page" in holder ? holder.page : pageOrCtx;
+    if ((page === undefined || page === null) && holder && typeof holder.get === "function") {
+        page = holder.get("page");
+    }
+    let resolved: any = target;
+    if (typeof target === "string") {
+        if (page === undefined || page === null) throw new Error("waitFor requires a page for a selector target");
+        const locator = page.locator(target);
+        resolved = typeof locator.first === "function" ? locator.first() : locator;
+    }
+    const timeout = (options.timeout ?? 10) * 1000;
+    const readiness = options.state ?? "visible";
+    if (resolved && typeof resolved.waitFor === "function") {
+        return resolved.waitFor({ state: readiness, timeout });
+    }
+    throw new TypeError("waitFor expects a callable, a CSS selector or a Playwright locator");
+}
+
 async function runStep(
     step: RunCaseContext["step"],
     name: string,
@@ -173,7 +207,8 @@ function buildPageContext(context: RunCaseContext): { page: any; [key: string]: 
         return knownBug(requireBuild("knownBug"), bugs, options);
     };
     pageContext.setState = (key: string, value: unknown) => {
-        state[key] = value;
+        // `defineProperty` keeps keys like `__proto__` as own properties.
+        Object.defineProperty(state, key, { value, writable: true, enumerable: true, configurable: true });
         return value;
     };
     pageContext.getState = (key: string, fallback: unknown = undefined) =>
@@ -183,27 +218,10 @@ function buildPageContext(context: RunCaseContext): { page: any; [key: string]: 
         predicate: () => unknown,
         options: { timeout?: number; interval?: number; msg?: string } = {},
     ) => waitUntil(predicate, options);
-    pageContext.waitFor = async (
+    pageContext.waitFor = (
         target: unknown,
         options: { state?: string; timeout?: number; interval?: number; msg?: string } = {},
-    ) => {
-        if (typeof target === "function") {
-            return waitUntil(target as () => unknown, options);
-        }
-        const timeout = (options.timeout ?? 10) * 1000;
-        const readiness = options.state ?? "visible";
-        let resolved: any = target;
-        if (typeof target === "string") {
-            const page = pageContext.page;
-            if (!page) throw new Error("ctx.waitFor requires ctx.page for a selector target");
-            const locator = page.locator(target);
-            resolved = typeof locator.first === "function" ? locator.first() : locator;
-        }
-        if (resolved && typeof resolved.waitFor === "function") {
-            return resolved.waitFor({ state: readiness, timeout });
-        }
-        throw new TypeError("ctx.waitFor expects a callable, CSS selector or Playwright locator");
-    };
+    ) => waitFor(pageContext, target, options);
     return pageContext;
 }
 

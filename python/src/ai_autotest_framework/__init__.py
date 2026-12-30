@@ -174,7 +174,12 @@ from .utr_obligations import (
     extract_obligations as extract_utr_obligations,
 )
 
-__version__ = "0.4.0"
+try:
+    from importlib.metadata import version as _metadata_version
+
+    __version__ = _metadata_version("ai-autotest-framework")
+except Exception:  # source checkout without installed metadata
+    __version__ = "0.6.0"
 
 __all__ = [
     "CONFIG_NAMES",

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -306,6 +307,7 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
                     if (
                         not isinstance(timeout, (int, float))
                         or isinstance(timeout, bool)
+                        or not math.isfinite(timeout)
                         or timeout <= 0
                     ):
                         raise ValueError(

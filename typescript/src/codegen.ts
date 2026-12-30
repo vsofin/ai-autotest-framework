@@ -488,7 +488,9 @@ export function renderGraphPageStub(graph: ModelGraph, config: ProjectConfig): s
         readyTimeout?: number;
     } | null = navConfig === false ? null : (navConfig ?? {});
     const nodes = new Map((graph.nodes ?? []).map((node) => [node.id, node]));
-    const readySelectors = (nav?.readySelectors ?? {}) as Record<string, string>;
+    // A Map reads own entries only: a node id like `constructor` must not
+    // resolve to an inherited `Object.prototype` member.
+    const readySelectors = new Map(Object.entries((nav?.readySelectors ?? {}) as Record<string, string>));
     const menuActions = new Map<string, { label: string; collapse: string; ready: string | null }>();
     const pageActions = new Map<string, { url: string; ready: string | null }>();
     const pageChecks = new Map<string, string>();
@@ -512,7 +514,7 @@ export function renderGraphPageStub(graph: ModelGraph, config: ProjectConfig): s
         for (const edge of graph.edges ?? []) {
             const target = nodes.get(edge.target);
             if (!target) continue;
-            const ready = readySelectors[target.id] || target.ready || null;
+            const ready = readySelectors.get(target.id) || target.ready || null;
             for (const step of edge.steps ?? []) {
                 const actionKey = keyOf(step);
                 if (actionKey === `open-menu-${target.id}` && target.menu) {

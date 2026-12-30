@@ -18,6 +18,7 @@ export {
     runCase,
     runChain,
     trackCleanup,
+    waitFor,
     waitUntil,
     type CaseChainData,
     type CaseData,

@@ -222,7 +222,7 @@ def parse_text_model_file(
                     table_route = val.strip()
                 elif key in ("graph", "graph-id", "graph_id"):
                     table_graph = val.strip()
-                elif key in ("page-object", "page_object", "pageobject", "page"):
+                elif key in ("page-object", "page_object", "pageobject"):
                     table_page_object = val.strip()
                 elif key in ("role", "roles"):
                     roles = [item.strip().lower() for item in val.split(",") if item.strip()]

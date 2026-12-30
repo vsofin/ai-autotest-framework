@@ -253,7 +253,9 @@ function inspectBody(node: ts.Node, assertionHelpers: ReadonlySet<string> = new 
                 directAssertions += 1;
             } else if (isKnownAssertionCallee(n.expression)) {
                 directAssertions += 1;
-            } else if (calleeName && calleeName !== "expect") {
+            } else if (ts.isIdentifier(n.expression) && calleeName !== "expect") {
+                // Only plain calls resolve against same-file helpers: a method
+                // name (`page.isVisible()`) must not match a helper of that name.
                 calledIdentifiers.add(calleeName);
             }
             if (

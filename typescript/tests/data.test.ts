@@ -108,6 +108,7 @@ test("runtime entry exposes explicit runtime exports without parser/AST dependen
         "slug",
         "trackCleanup",
         "transliterate",
+        "waitFor",
         "waitUntil",
     ]);
 
