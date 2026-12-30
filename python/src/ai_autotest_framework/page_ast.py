@@ -9,7 +9,9 @@ both decorator registration (`@action("key")`) and explicit calls
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,25 @@ _TRIVIAL_EXPECT_MATCHERS = {"to_be_truthy", "to_be_defined"}
 _NEGATED_TRIVIAL_MATCHERS = {"to_be_null", "to_be_none", "to_be_undefined", "to_be_falsy"}
 _EQUALITY_MATCHERS = {"to_be", "to_equal", "to_strict_equal"}
 _TESTID = r"[A-Za-z0-9_.:-]+"
+_ASSERTION_MARKER_RE = re.compile(r"^#\s*atf:\s*assertion\b", re.I)
+
+
+def _assertion_marker_comments(source: str) -> list[tuple[int, int, bool]]:
+    """Return `(start_line, end_line, full_line)` for real ``# atf: assertion`` comments."""
+    markers: list[tuple[int, int, bool]] = []
+    lines = source.splitlines()
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        for token in tokens:
+            if token.type != tokenize.COMMENT or not _ASSERTION_MARKER_RE.match(token.string.strip()):
+                continue
+            line = token.start[0]
+            text_line = lines[line - 1] if 0 <= line - 1 < len(lines) else ""
+            full_line = text_line[: token.start[1]].strip() == ""
+            markers.append((line, line, full_line))
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return markers
 
 
 def page_file_stem(table_id: str) -> str:
@@ -215,11 +236,26 @@ def _manifest_keys(tree: ast.Module) -> dict[str, set[str]]:
 
 
 class _BodyInspector(ast.NodeVisitor):
-    def __init__(self, assertion_helpers: set[str] | None = None) -> None:
+    def __init__(
+        self,
+        assertion_helpers: set[str] | None = None,
+        assertion_comments: list[tuple[int, int, bool]] | None = None,
+    ) -> None:
         self.assertions = 0
         self.called_identifiers: set[str] = set()
         self.test_ids: set[str] = set()
         self.assertion_helpers = set(assertion_helpers or ())
+        self.assertion_comments = assertion_comments or []
+
+    def _assertion_allowed(self, start_line: int, end_line: int) -> bool:
+        if not self.assertion_comments:
+            return False
+        for comment_start, comment_end, full_line in self.assertion_comments:
+            if comment_start <= end_line and comment_end >= start_line:
+                return True
+            if full_line and comment_end == start_line - 1:
+                return True
+        return False
 
     def _record_testid_call(self, node: ast.Call) -> None:
         func = node.func
@@ -253,6 +289,8 @@ class _BodyInspector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         self._record_testid_call(node)
+        if self._assertion_allowed(node.lineno, getattr(node, "end_lineno", None) or node.lineno):
+            self.assertions += 1
         if isinstance(node.func, ast.Attribute):
             matcher = node.func.attr
             chain = _expect_chain_parts(node)
@@ -305,8 +343,12 @@ def _function_contract(node: ast.AST) -> dict[str, bool]:
     return {"acceptsData": accepts, "requiresData": requires}
 
 
-def _inspect_node(node: ast.AST | None, assertion_helpers: set[str] | None = None) -> dict[str, Any]:
-    inspector = _BodyInspector(assertion_helpers)
+def _inspect_node(
+    node: ast.AST | None,
+    assertion_helpers: set[str] | None = None,
+    assertion_comments: list[tuple[int, int, bool]] | None = None,
+) -> dict[str, Any]:
+    inspector = _BodyInspector(assertion_helpers, assertion_comments)
     if node is not None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             body = node.body
@@ -402,11 +444,12 @@ def analyze_page_object(source_text: str, assertion_helpers: set[str] | None = N
 
     local_assertion_helpers = extract_assertion_helpers(source_text)
     assertion_helpers = set(assertion_helpers or ()) | local_assertion_helpers
+    assertion_comments = _assertion_marker_comments(source_text)
     helpers: dict[str, dict[str, Any]] = {}
     test_ids: set[str] = set()
 
     def collect_function(func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        info = _inspect_node(func, assertion_helpers)
+        info = _inspect_node(func, assertion_helpers, assertion_comments)
         helpers[func.name] = {
             "direct_assertions": info["direct_assertions"],
             "called_identifiers": info["called_identifiers"],
@@ -440,7 +483,7 @@ def analyze_page_object(source_text: str, assertion_helpers: set[str] | None = N
             entry = {"status": "stub", "assertions": 0, "body": segment, **contract}
             (actions if kind == "action" else checks)[key] = entry
             return
-        info = _inspect_node(body_node, assertion_helpers)
+        info = _inspect_node(body_node, assertion_helpers, assertion_comments)
         test_ids.update(info["test_ids"])
         assertions = info["direct_assertions"]
         for callee in info["called_identifiers"]:

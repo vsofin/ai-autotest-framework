@@ -9,6 +9,7 @@ from e2e.pages.orders_list import actions as table_actions_0, checks as table_ch
 from e2e.pages.order_view import actions as table_actions_1, checks as table_checks_1
 from e2e.pages.customer_graph import actions as graph_actions, checks as graph_checks
 from ai_autotest_framework.runtime import run_case, run_chain
+from ai_autotest_framework.runtime import enter_case
 from e2e.page import open
 
 actions = {**graph_actions, **table_actions_0, **table_actions_1}
@@ -26,6 +27,7 @@ def test_orders_list_tc1_filter_the_orders_by_status___then_order_view_tc1(page,
     allure.dynamic.tag("@SHOP-ORDERS-01")
     allure.dynamic.tag("@SHOP-ORDER-01")
     allure.dynamic.tag("@smoke")
+    enter_case("orders.list.tc1 → order.view.tc1")
     data = {
         'segments': [
             {

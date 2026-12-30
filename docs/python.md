@@ -152,13 +152,19 @@ normalize header and cell text for comparisons.
 
 `PageContext` also exposes `ctx.build` / `ctx.api` (when `buildFixture` /
 `apiFixture` are configured), `ctx.soft_assert(...)`, `ctx.known_bug(...)`,
-`ctx.wait_until(...)`, `ctx.wait_for(...)`, `ctx.state` (shared across all
+`ctx.wait_until(...)`, `ctx.wait_for(...)`, `ctx.skip(reason)`,
+`ctx.attach_text/attach_json/attach_bytes(...)`, `ctx.state` (shared across all
 steps and chain segments, with `set_state` / `get_state`), and
 `ctx.track_cleanup(callback)`. Registered cleanup callbacks run in LIFO order
-after `run_case` / `run_chain`, even on failure.
+after `run_case` / `run_chain`, even on failure; `ctx.skip` runs them too and in
+a chain skips only the affected segment while the rest continue.
 Structured step data can be a JSON object or array (`| {"timeout": 10}`); a
 token that starts with `{` or `[` must be valid JSON. The built-in generators
-include `Data.uuid()` and `Data.unique("prefix")`.
+include `Data.uuid()`, `Data.unique("prefix")` and `Data.case_token("prefix")`
+(stable per generated test; the framework runtime's `enter_case(...)` helper is
+emitted automatically for every generated test and shares the case scope across
+all `create_data()` instances, including Page Object calls). A custom
+`dataImport` provider does not need to implement `enter_case`.
 
 `runtime.assertions` wires project providers into the context:
 `softAssert: { from, fn }` becomes `ctx.soft_assert(cond, bugs=[...], msg=...)`

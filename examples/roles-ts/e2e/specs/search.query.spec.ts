@@ -9,6 +9,7 @@ import * as allure from "allure-js-commons";
 import { actions as tableActions0, checks as tableChecks0 } from "../pages/search.query";
 import { actions as graphActions, checks as graphChecks } from "../pages/guest_graph";
 import { runCase, runChain } from "ai-autotest-framework/step";
+import { enterCase } from "ai-autotest-framework/runtime";
 import { open } from "../page";
 
 const actions = new Map([...graphActions, ...tableActions0]);
@@ -20,6 +21,7 @@ test.describe("search.query", () => {
         await allure.label("feature", "Search");
         await allure.label("story", "SHOP-SEARCH-01");
         await allure.label("tc", "search.query.tc1 [guest]");
+        enterCase("search.query.tc1 [guest]");
         const data = {
             segments: [
                 {
@@ -54,7 +56,12 @@ test.describe("search.query", () => {
             ],
         };
         await open(guest.page ?? guest, "/");
-        await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: guest.page ?? guest, basePage: page, guest, customer, step: (name, body) => allure.step(name, body) });
+        try {
+            await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: guest.page ?? guest, basePage: page, guest, customer, step: (name, body) => allure.step(name, body), attach: (name, content, options) => allure.attachment(name, content, options) });
+        } catch (error) {
+            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }
+            throw error;
+        }
     });
 
     test("search.query.tc1 [customer]: Search by a product name", { tag: ["@search.query","@SHOP-SEARCH-01","@smoke"] }, async ({ page, guest, customer }) => {
@@ -62,6 +69,7 @@ test.describe("search.query", () => {
         await allure.label("feature", "Search");
         await allure.label("story", "SHOP-SEARCH-01");
         await allure.label("tc", "search.query.tc1 [customer]");
+        enterCase("search.query.tc1 [customer]");
         const data = {
             segments: [
                 {
@@ -96,7 +104,12 @@ test.describe("search.query", () => {
             ],
         };
         await open(customer.page ?? customer, "/");
-        await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: customer.page ?? customer, basePage: page, guest, customer, step: (name, body) => allure.step(name, body) });
+        try {
+            await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: customer.page ?? customer, basePage: page, guest, customer, step: (name, body) => allure.step(name, body), attach: (name, content, options) => allure.attachment(name, content, options) });
+        } catch (error) {
+            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }
+            throw error;
+        }
     });
 
 });

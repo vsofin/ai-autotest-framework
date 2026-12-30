@@ -8,6 +8,7 @@ import allure
 from e2e.pages.users_list_neg import actions as table_actions_0, checks as table_checks_0
 from e2e.pages.admin_graph import actions as graph_actions, checks as graph_checks
 from ai_autotest_framework.runtime import run_case, run_chain
+from ai_autotest_framework.runtime import enter_case
 from e2e.page import open
 
 actions = {**graph_actions, **table_actions_0}
@@ -21,6 +22,7 @@ def test_users_list_neg_tc1_a_blocked_user_is_not_in_the_list(page, admin):
     allure.dynamic.label('tc', "users.list.neg.tc1")
     allure.dynamic.tag("@users.list.neg")
     allure.dynamic.tag("@ADMIN-USERS-02")
+    enter_case("users.list.neg.tc1")
     data = {
         'segments': [
             {

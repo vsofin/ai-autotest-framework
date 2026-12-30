@@ -8,6 +8,7 @@ import allure
 from e2e.pages.orders_list_neg import actions as table_actions_0, checks as table_checks_0
 from e2e.pages.customer_graph import actions as graph_actions, checks as graph_checks
 from ai_autotest_framework.runtime import run_case, run_chain
+from ai_autotest_framework.runtime import enter_case
 from e2e.page import open
 from ai_autotest_framework.runtime import Data
 
@@ -22,6 +23,7 @@ def test_orders_list_neg_tc1_an_unknown_status_shows_an_error(page, customer):
     allure.dynamic.label('tc', "orders.list.neg.tc1")
     allure.dynamic.tag("@orders.list.neg")
     allure.dynamic.tag("@SHOP-ORDERS-02")
+    enter_case("orders.list.neg.tc1")
     data = {
         'segments': [
             {

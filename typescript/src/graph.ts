@@ -748,7 +748,12 @@ export function attachGraphModel(
                     },
                 ];
                 const standalone = item.standalone ?? table.standalone ?? true;
-                if (item.links?.length) expandCase(table.id, item.id, item.id, table.node, segments, 0, role, standalone);
+                if (item.links?.length) {
+                    // A link-target case with outgoing links is an intermediate
+                    // segment: it must not start an extra chain of its own.
+                    if (standalone === false && linkTargets.has(item.id)) continue;
+                    expandCase(table.id, item.id, item.id, table.node, segments, 0, role, standalone);
+                }
                 else if (standalone) makeExecution(table.id, item.id, segments, 0, role);
                 else if (!linkTargets.has(item.id)) {
                     problems.push(
@@ -837,6 +842,7 @@ export function graphPageForCase(
 ): { graphId: string | null; pageId: string | null } {
     const caseItem = model?.tc?.find((item) => item.id === caseId);
     const table = caseItem ? model?.tables?.find((item) => item.id === caseItem.table) : undefined;
+    if (table && !table.node && !table.graph) return { graphId: null, pageId: null };
     const graphId =
         table?.graph ?? model?.graph?.id ?? (model?.graphs?.length === 1 ? model.graphs[0].id : null);
     return { graphId, pageId: graphId ? graphPageId({ id: graphId }) : null };
@@ -865,10 +871,13 @@ export function caseStates(
         if (!runsCase) continue;
         for (const state of execution.states ?? []) add(state);
     }
+    const caseItem = model?.tc?.find((item) => item.id === caseId);
+    const table = caseItem ? model?.tables?.find((item) => item.id === caseItem.table) : undefined;
     if (!states.length) {
-        const caseItem = model?.tc?.find((item) => item.id === caseId);
-        const table = caseItem ? model?.tables?.find((item) => item.id === caseItem.table) : undefined;
         for (const state of table?.states ?? []) add(state);
+    }
+    for (const screen of [...(table?.screens ?? []), ...(caseItem?.screens ?? [])]) {
+        add({ title: String(screen), url: String(screen) });
     }
     return states;
 }

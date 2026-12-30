@@ -9,6 +9,7 @@ import * as allure from "allure-js-commons";
 import { actions as tableActions0, checks as tableChecks0 } from "../pages/users.list.neg";
 import { actions as graphActions, checks as graphChecks } from "../pages/admin_graph";
 import { runCase, runChain } from "ai-autotest-framework/step";
+import { enterCase } from "ai-autotest-framework/runtime";
 import { open } from "../page";
 
 const actions = new Map([...graphActions, ...tableActions0]);
@@ -20,6 +21,7 @@ test.describe("users.list.neg", () => {
         await allure.label("feature", "Users");
         await allure.label("story", "ADMIN-USERS-02");
         await allure.label("tc", "users.list.neg.tc1");
+        enterCase("users.list.neg.tc1");
         const data = {
             segments: [
                 {
@@ -47,7 +49,12 @@ test.describe("users.list.neg", () => {
             ],
         };
         await open(admin.page ?? admin, "/admin/users");
-        await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: admin.page ?? admin, basePage: page, admin, step: (name, body) => allure.step(name, body) });
+        try {
+            await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: admin.page ?? admin, basePage: page, admin, step: (name, body) => allure.step(name, body), attach: (name, content, options) => allure.attachment(name, content, options) });
+        } catch (error) {
+            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }
+            throw error;
+        }
     });
 
 });

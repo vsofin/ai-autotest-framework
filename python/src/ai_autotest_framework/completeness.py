@@ -342,6 +342,11 @@ def analyze_completeness(
         for state in table.get("states") or []:
             if state.get("url"):
                 model_routes_set.add(normalize_route(state["url"]))
+        for screen in table.get("screens") or []:
+            model_routes_set.add(normalize_route(str(screen)))
+    for item in model.get("tc", []):
+        for screen in item.get("screens") or []:
+            model_routes_set.add(normalize_route(str(screen)))
     # Graph nodes without tables (start, intermediate) and every node a case
     # traverses are model states too.
     for graph in model_graphs(model):

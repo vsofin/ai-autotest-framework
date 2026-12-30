@@ -10,6 +10,7 @@ import { actions as tableActions0, checks as tableChecks0 } from "../pages/order
 import { actions as tableActions1, checks as tableChecks1 } from "../pages/order.view";
 import { actions as graphActions, checks as graphChecks } from "../pages/customer_graph";
 import { runCase, runChain } from "ai-autotest-framework/step";
+import { enterCase } from "ai-autotest-framework/runtime";
 import { open } from "../page";
 
 const actions = new Map([...graphActions, ...tableActions0, ...tableActions1]);
@@ -23,6 +24,7 @@ test.describe("orders.list", () => {
         await allure.label("story", "SHOP-ORDERS-01");
         await allure.label("story", "SHOP-ORDER-01");
         await allure.label("tc", "orders.list.tc1 → order.view.tc1");
+        enterCase("orders.list.tc1 → order.view.tc1");
         const data = {
             segments: [
                 {
@@ -63,7 +65,12 @@ test.describe("orders.list", () => {
             ],
         };
         await open(customer.page ?? customer, "/orders");
-        await runChain(data, { actions, checks, page: customer.page ?? customer, basePage: page, customer, step: (name, body) => allure.step(name, body) });
+        try {
+            await runChain(data, { actions, checks, page: customer.page ?? customer, basePage: page, customer, step: (name, body) => allure.step(name, body), attach: (name, content, options) => allure.attachment(name, content, options) });
+        } catch (error) {
+            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }
+            throw error;
+        }
     });
 
 });

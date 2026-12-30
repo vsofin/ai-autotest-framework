@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import keyword
 import re
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,37 @@ from .requirements import REQUIREMENT_CODE, epic_of
 
 STEPS_MAX = 25
 TABLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$")
-DATA_CALL_RE = re.compile(r"^Data\.([a-z][a-z0-9_]*)\(\s*[^()]*\)$")
+DATA_CALL_RE = re.compile(r"^Data\.([A-Za-z][A-Za-z0-9_]*)\(\s*[^()]*\)$")
 EXPLICIT_ID_RE = re.compile(r"\s+#([a-z][a-z0-9_-]*)$")
 TRAILING_REQS_RE = re.compile(r"\s+\[([^\]]+)\]$")
+PYTEST_MARKER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def normalize_pytest_marker(value: Any) -> str | None:
+    """Return the pytest marker name without a leading ``@``, or None if invalid."""
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if name.startswith("@"):
+        name = name[1:]
+    if not name or not PYTEST_MARKER_RE.match(name) or keyword.iskeyword(name):
+        return None
+    return name
+
+
+def _pytest_markers(values: list[Any], where: str, problems: list[str], scope: str) -> list[str]:
+    normalized: list[str] = []
+    for raw in values:
+        name = normalize_pytest_marker(str(raw))
+        if name is None:
+            problems.append(
+                f'{where}: invalid pytest marker "{raw}" for {scope}; '
+                'use a Python identifier such as "smoke" or "flow_marker"'
+            )
+            continue
+        if name not in normalized:
+            normalized.append(name)
+    return normalized
 
 
 def is_data_call(text: Any) -> bool:
@@ -116,6 +145,10 @@ def _split_data_suffix(line: str) -> tuple[str, str | None]:
     return line[:index].strip(), line[index + 3 :].strip()
 
 
+def _split_csv(value: str) -> list[str]:
+    return list(dict.fromkeys(item.strip() for item in str(value).split(",") if item.strip()))
+
+
 def _split_trailing_reqs(text: str) -> tuple[str, list[str]]:
     match = TRAILING_REQS_RE.search(text)
     if not match:
@@ -173,6 +206,9 @@ def parse_text_model_file(
     table_standalone: bool | None = None
     roles: list[str] = []
     table_tags: list[str] = []
+    table_screens: list[str] = []
+    table_fixtures: list[str] = []
+    table_markers: list[str] = []
     states: list[dict[str, str]] = []
     sheet_name = ""
 
@@ -225,6 +261,9 @@ def parse_text_model_file(
                 "roles": None,
                 "path_states": None,
                 "standalone": None,
+                "screens": None,
+                "fixtures": None,
+                "markers": None,
                 "steps": [],
                 "links": [],
             }
@@ -242,9 +281,29 @@ def parse_text_model_file(
                 elif key == "sheet":
                     sheet_name = val
                 elif key == "node":
-                    node_id = val
+                    node_id = "" if val.strip().lower() in ("none", "null", "-", "false") else val.strip()
                 elif key in ("kind", "table-kind", "table_kind"):
                     table_kind = val.strip().lower()
+                    if table_kind == "none":
+                        table_kind = ""
+                elif key == "screens":
+                    parsed_screens = _split_csv(val)
+                    if not parsed_screens:
+                        problems.append(f"{where}: table screens is empty")
+                    else:
+                        table_screens = parsed_screens
+                elif key == "fixtures":
+                    parsed_fixtures = _split_csv(val)
+                    if not parsed_fixtures:
+                        problems.append(f"{where}: table fixtures is empty")
+                    else:
+                        table_fixtures = parsed_fixtures
+                elif key == "markers":
+                    parsed_markers = _split_csv(val)
+                    if not parsed_markers:
+                        problems.append(f"{where}: table markers is empty")
+                    else:
+                        table_markers = _pytest_markers(parsed_markers, where, problems, "table")
                 elif key == "route":
                     table_route = val.strip()
                 elif key in ("graph", "graph-id", "graph_id"):
@@ -293,7 +352,11 @@ def parse_text_model_file(
                 current_step["save"] = key
             continue
 
-        case_meta = re.match(r"^(roles?|tags|path|standalone|link-only|link_only):\s*(.*)$", trimmed, re.IGNORECASE)
+        case_meta = re.match(
+            r"^(roles?|tags|path|standalone|link-only|link_only|screens|fixtures|markers):\s*(.*)$",
+            trimmed,
+            re.IGNORECASE,
+        )
         if case_meta:
             key = case_meta.group(1).lower()
             value = case_meta.group(2).strip()
@@ -314,6 +377,14 @@ def parse_text_model_file(
             elif key == "tags":
                 parsed_tags = [item.strip().lower() for item in value.split(",") if item.strip()]
                 current_case["tags"] = list(dict.fromkeys([*current_case["tags"], *parsed_tags]))
+            elif key in ("screens", "fixtures", "markers"):
+                parsed = _split_csv(value)
+                if not parsed:
+                    problems.append(f"{where}: case {key} is empty")
+                elif key == "markers":
+                    current_case["markers"] = _pytest_markers(parsed, where, problems, "case")
+                else:
+                    current_case[key] = parsed
             else:
                 parsed_states = _parse_states_line(value)
                 if not parsed_states:
@@ -473,6 +544,12 @@ def parse_text_model_file(
         table["pageObject"] = table_page_object
     if table_standalone is not None:
         table["standalone"] = table_standalone
+    if table_screens:
+        table["screens"] = table_screens
+    if table_fixtures:
+        table["fixtures"] = table_fixtures
+    if table_markers:
+        table["markers"] = table_markers
 
     action_index = 0
     check_index = 0
@@ -517,6 +594,9 @@ def parse_text_model_file(
                 "steps": steps,
                 **({"route": raw_case["route"]} if raw_case.get("route") else {}),
                 **({"standalone": raw_case["standalone"]} if raw_case.get("standalone") is not None else {}),
+                **({"screens": raw_case["screens"]} if raw_case.get("screens") else {}),
+                **({"fixtures": raw_case["fixtures"]} if raw_case.get("fixtures") else {}),
+                **({"markers": raw_case["markers"]} if raw_case.get("markers") else {}),
                 **(
                     {
                         "path": [state["title"] for state in raw_case["path_states"]],

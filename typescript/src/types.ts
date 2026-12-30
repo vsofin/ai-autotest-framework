@@ -92,6 +92,12 @@ export interface ModelTable {
     tags: string[];
     path: string[];
     states?: ModelState[];
+    /// Additional screens touched by a multi-page flow table (completeness and reverse route coverage).
+    screens?: string[];
+    /// Extra Playwright fixtures for every case of the table.
+    fixtures?: string[];
+    /// Extra Playwright tags for every case of the table.
+    markers?: string[];
 }
 
 export interface ModelCase {
@@ -117,6 +123,12 @@ export interface ModelCase {
     states?: ModelState[];
     /// Per-case standalone execution override (`standalone: false`).
     standalone?: boolean | null;
+    /// Additional screens of this case (flow tables).
+    screens?: string[];
+    /// Extra Playwright fixtures for this case only.
+    fixtures?: string[];
+    /// Extra Playwright tags for this case only.
+    markers?: string[];
 }
 
 export interface ModelNode {
@@ -370,6 +382,10 @@ export interface ProjectRuntime {
     graphImport?: string;
     /// Fixtures every generated test receives (default: `["page"]`).
     baseFixtures?: string[];
+    /// Extra Playwright fixtures per model table id.
+    tableFixtures?: Record<string, string[]>;
+    /// Extra Playwright tags per model table id.
+    tableMarkers?: Record<string, string[]>;
     /// Module prefix of the generated Page Objects (default: `pagesDir` relative to `specsDir`).
     pagesImport?: string;
     /// Fixture that provides the booted DUT build string (ctx.build).

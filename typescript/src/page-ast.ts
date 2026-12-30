@@ -267,7 +267,38 @@ function extractManifestKeys(sf: ts.SourceFile): { action: Set<string>; check: S
     return result;
 }
 
-function inspectBody(node: ts.Node, assertionHelpers: ReadonlySet<string> = new Set()): {
+interface AssertionMarkerComment {
+    startLine: number;
+    endLine: number;
+    fullLine: boolean;
+}
+
+function assertionMarkerComments(sourceFile: ts.SourceFile): AssertionMarkerComment[] {
+    const text = sourceFile.text;
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
+    const markers: AssertionMarkerComment[] = [];
+    for (;;) {
+        const token = scanner.scan();
+        if (token === ts.SyntaxKind.EndOfFileToken) break;
+        if (token !== ts.SyntaxKind.SingleLineCommentTrivia && token !== ts.SyntaxKind.MultiLineCommentTrivia) continue;
+        const start = scanner.getTokenPos();
+        const end = scanner.getTextPos();
+        const commentText = text.slice(start, end);
+        if (!/\batf:\s*assertion\b/i.test(commentText)) continue;
+        const startLine = sourceFile.getLineAndCharacterOfPosition(start).line;
+        const endLine = sourceFile.getLineAndCharacterOfPosition(Math.max(start, end - 1)).line;
+        const lineStart = sourceFile.getPositionOfLineAndCharacter(startLine, 0);
+        const fullLine = text.slice(lineStart, start).trim() === "";
+        markers.push({ startLine, endLine, fullLine });
+    }
+    return markers;
+}
+
+function inspectBody(
+    node: ts.Node,
+    assertionHelpers: ReadonlySet<string> = new Set(),
+    sourceFile?: ts.SourceFile,
+): {
     directAssertions: number;
     calledIdentifiers: Set<string>;
     testIds: Set<string>;
@@ -275,10 +306,22 @@ function inspectBody(node: ts.Node, assertionHelpers: ReadonlySet<string> = new 
     let directAssertions = 0;
     const calledIdentifiers = new Set<string>();
     const testIds = new Set<string>();
+    const markerComments = sourceFile ? assertionMarkerComments(sourceFile) : [];
+    const assertionAllowed = (n: ts.Node): boolean => {
+        if (!sourceFile) return false;
+        const startLine = sourceFile.getLineAndCharacterOfPosition(n.getStart(sourceFile)).line;
+        const endLine = sourceFile.getLineAndCharacterOfPosition(n.getEnd()).line;
+        for (const marker of markerComments) {
+            if (marker.startLine <= endLine && marker.endLine >= startLine) return true;
+            if (marker.fullLine && marker.endLine === startLine - 1) return true;
+        }
+        return false;
+    };
 
     const visit = (n: ts.Node) => {
         if (n !== node && ts.isFunctionLike(n)) return;
         if (ts.isCallExpression(n)) {
+            if (assertionAllowed(n)) directAssertions += 1;
             const chain = unwrapExpectChain(n.expression);
             if (chain) {
                 if (!isTrivialExpect(chain)) directAssertions += 1;
@@ -353,7 +396,7 @@ export function analyzePageObject(
 
     for (const stmt of sf.statements) {
         if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
-            const info = inspectBody(stmt.body, assertionHelpers);
+            const info = inspectBody(stmt.body, assertionHelpers, sf);
             helpers.set(stmt.name.text, info);
             for (const id of info.testIds) testIds.add(id);
         } else if (ts.isVariableStatement(stmt)) {
@@ -363,7 +406,7 @@ export function analyzePageObject(
                     decl.initializer &&
                     (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
                 ) {
-                    const info = inspectBody(decl.initializer.body, assertionHelpers);
+                    const info = inspectBody(decl.initializer.body, assertionHelpers, sf);
                     helpers.set(decl.name.text, info);
                     for (const id of info.testIds) testIds.add(id);
                 }
@@ -405,7 +448,7 @@ export function analyzePageObject(
             continue;
         }
 
-        const inspected = inspectBody(fn, assertionHelpers);
+        const inspected = inspectBody(fn, assertionHelpers, sf);
         for (const id of inspected.testIds) testIds.add(id);
         let assertions = inspected.directAssertions;
         for (const callee of inspected.calledIdentifiers) {

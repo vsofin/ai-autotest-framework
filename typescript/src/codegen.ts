@@ -135,6 +135,8 @@ export function resolveRuntime(config: ProjectConfig): {
     };
 }
 
+const FRAMEWORK_RUNTIME = "ai-autotest-framework/runtime";
+
 /// Context keys that `runCase` reserves. A fixture with one of these names is
 /// passed under a `base<Name>` alias, so the generated object literal never
 /// repeats a property (duplicate keys are a TypeScript error).
@@ -254,6 +256,10 @@ function pageGroups(tables: readonly ModelTable[]): {
     return { tablesById, groups };
 }
 
+function tagOfMarker(marker: string): string {
+    return marker.startsWith("@") ? marker : `@${marker}`;
+}
+
 /// Generate the Playwright spec text for one model table.
 export function renderSpec(
     table: ModelTable,
@@ -279,6 +285,7 @@ export function renderSpec(
         "",
         `import { actions, checks } from ${escapeString(pagesImportSpecifier(config, tablePageId(table, tablesById)))};`,
         `import { runCase } from ${escapeString(runtime.stepImport)};`,
+        `import { enterCase } from "${FRAMEWORK_RUNTIME}";`,
     );
     if (usesAnyStaticUrls) {
         lines.push(
@@ -293,14 +300,28 @@ export function renderSpec(
 
     for (const item of [...cases].sort((a, b) => a.num - b.num)) {
         const primary = resolveFixtureForRoles(item.roles.length ? item.roles : table.roles, config);
-        const fixtures = [...new Set([...runtime.baseFixtures, ...injection.fixtures, primary])];
+        const fixtures = [
+            ...new Set([
+                ...runtime.baseFixtures,
+                ...(config.runtime.tableFixtures?.[table.id] ?? []),
+                ...(table.fixtures ?? []),
+                ...(item.fixtures ?? []),
+                ...injection.fixtures,
+                primary,
+            ]),
+        ];
         // A role fixture exposes `page`; a bare Playwright page fixture does not.
         const pageExpr = `${primary}.page ?? ${primary}`;
         const contextEntries = appendContextEntries(contextEntriesFor(fixtures), injection.entries);
         const tags = [
-            `@${table.id}`,
-            ...item.reqs.map((r) => `@${r}`),
-            ...item.tags.map((t) => `@${t}`),
+            ...new Set([
+                `@${table.id}`,
+                ...(config.runtime.tableMarkers?.[table.id] ?? []).map(tagOfMarker),
+                ...(table.markers ?? []).map(tagOfMarker),
+                ...(item.markers ?? []).map(tagOfMarker),
+                ...item.reqs.map((r) => `@${r}`),
+                ...item.tags.map((t) => `@${t}`),
+            ]),
         ];
         const testName = item.title ? `tc${item.num}: ${item.title}` : `tc${item.num}`;
 
@@ -312,6 +333,7 @@ export function renderSpec(
         for (const req of item.reqs) lines.push(`        await allure.label("story", ${escapeString(req)});`);
         lines.push(`        await allure.label("tc", ${escapeString(item.id)});`);
 
+        lines.push(`        enterCase(${escapeString(item.id)});`);
         lines.push("        const data = {");
         lines.push("            steps: [");
         for (const step of item.steps) {
@@ -344,10 +366,18 @@ export function renderSpec(
             lines.push(`            await ${runtime.openImport.fn}(${pageExpr}, url);`);
             lines.push("        }");
         }
+        lines.push("        try {");
         lines.push(
-            `        await runCase(data, { actions, checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ` +
-                "step: (name, body) => allure.step(name, body) });",
+            `            await runCase(data, { actions, checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ` +
+                "step: (name, body) => allure.step(name, body), " +
+                "attach: (name, content, options) => allure.attachment(name, content, options) });",
         );
+        lines.push("        } catch (error) {");
+        lines.push(
+            '            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }',
+        );
+        lines.push("            throw error;");
+        lines.push("        }");
         lines.push("    });", "");
     }
 
@@ -692,6 +722,7 @@ export function renderGraphSpec(
     lines.push(
         `import { actions as graphActions, checks as graphChecks } from ${escapeString(graphImport)};`,
         `import { runCase, runChain } from ${escapeString(runtime.stepImport)};`,
+        `import { enterCase } from "${FRAMEWORK_RUNTIME}";`,
         `import { ${runtime.openImport.fn} } from ${escapeString(runtime.openImport.from)};`,
     );
     for (const importLine of injection.imports) lines.push(importLine);
@@ -712,16 +743,35 @@ export function renderGraphSpec(
         // Role matrix: every role of the test gets its own fixture; a chain
         // segment of another role runs on the page of that role.
         const roleFixtures = [...new Set(roles.map((role) => resolveFixtureForRoles([role], config)))];
-        const fixtures = [...new Set([...runtime.baseFixtures, ...roleFixtures, ...injection.fixtures, primary])];
+        const segmentCases = execution.segments.map((segment) => caseById.get(segment.caseId)).filter(Boolean) as ModelCase[];
+        const segmentTableIds = [...new Set([table.id, ...segmentCases.map((item) => item.table)])];
+        const tableFixtures = [
+            ...new Set([
+                ...segmentTableIds.flatMap((tableId) => config.runtime.tableFixtures?.[tableId] ?? []),
+                ...segmentTableIds.flatMap((tableId) => tablesById?.get(tableId)?.fixtures ?? []),
+                ...segmentCases.flatMap((item) => item.fixtures ?? []),
+            ]),
+        ];
+        const fixtures = [...new Set([...runtime.baseFixtures, ...roleFixtures, ...tableFixtures, ...injection.fixtures, primary])];
         const pageExpr = `${primary}.page ?? ${primary}`;
         const contextEntries = appendContextEntries(contextEntriesFor(fixtures), injection.entries);
-        const tags = [`@${table.id}`, ...execution.reqs.map((r) => `@${r}`), ...execution.tags.map((t) => `@${t}`)];
+        const tags = [
+            ...new Set([
+                `@${table.id}`,
+                ...segmentTableIds.flatMap((tableId) => (config.runtime.tableMarkers?.[tableId] ?? []).map(tagOfMarker)),
+                ...segmentTableIds.flatMap((tableId) => (tablesById?.get(tableId)?.markers ?? []).map(tagOfMarker)),
+                ...segmentCases.flatMap((item) => (item.markers ?? []).map(tagOfMarker)),
+                ...execution.reqs.map((r) => `@${r}`),
+                ...execution.tags.map((t) => `@${t}`),
+            ]),
+        ];
         const testName = execution.title ? `${execution.id}: ${execution.title}` : execution.id;
         lines.push(`    test(${escapeString(testName)}, { tag: ${JSON.stringify(tags)} }, async ({ ${fixtures.join(", ")} }) => {`);
         for (const epic of execution.epics) lines.push(`        await allure.label("epic", ${escapeString(epic)});`);
         for (const feat of execution.features) lines.push(`        await allure.label("feature", ${escapeString(feat)});`);
         for (const req of execution.reqs) lines.push(`        await allure.label("story", ${escapeString(req)});`);
         lines.push(`        await allure.label("tc", ${escapeString(execution.id)});`);
+        lines.push(`        enterCase(${escapeString(execution.id)});`);
         lines.push("        const data = {");
         lines.push("            segments: [");
         for (const segment of execution.segments) {
@@ -759,16 +809,25 @@ export function renderGraphSpec(
         if (graph.startUrl) {
             lines.push(`        await ${runtime.openImport.fn}(${pageExpr}, ${escapeString(graph.startUrl)});`);
         }
-        const stepExpr = "step: (name, body) => allure.step(name, body)";
+        const stepExpr =
+            "step: (name, body) => allure.step(name, body), " +
+            "attach: (name, content, options) => allure.attachment(name, content, options)";
+        lines.push("        try {");
         if (execution.segments.length > 1) {
             lines.push(
-                `        await runChain(data, { actions, checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ${stepExpr} });`,
+                `            await runChain(data, { actions, checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ${stepExpr} });`,
             );
         } else {
             lines.push(
-                `        await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ${stepExpr} });`,
+                `            await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: ${pageExpr}, ${contextEntries.join(", ")}, ${stepExpr} });`,
             );
         }
+        lines.push("        } catch (error) {");
+        lines.push(
+            '            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }',
+        );
+        lines.push("            throw error;");
+        lines.push("        }");
         lines.push("    });", "");
     }
     lines.push("});", "");
