@@ -428,6 +428,58 @@ def attach_graph_model(
             )
             order += 1
     all_edges = [*explicit_edges, *auto_edges]
+    # Links starting on direct pages (menu-source: false) have no menu route.
+    # Synthesize a direct open-page transition when the target has a static URL.
+    direct_edges: list[dict[str, Any]] = []
+    known_edge_ids = {edge["id"] for edge in all_edges}
+    for case in cases:
+        source_table = tables_by_id.get(case.get("table", ""), {})
+        source_node = case.get("node") or source_table.get("node") or ""
+        if not source_node or source_node not in node_by_id:
+            continue
+        for link in case.get("links") or []:
+            target_node = link.get("node")
+            if target_node not in node_by_id:
+                continue
+            candidate_edges = [*all_edges, *direct_edges]
+            if _shortest_route(nodes, candidate_edges, source_node, target_node) is not None:
+                continue
+            target = node_by_id[target_node]
+            url = str(target.get("url") or "")
+            if not url or re.search(r"[:<>\[]", url):
+                continue
+            edge_id = f"direct-{source_node}-{target_node}"
+            if edge_id in known_edge_ids:
+                continue
+            title = str(target.get("title") or target_node)
+            direct_edges.append(
+                {
+                    "id": edge_id,
+                    "source": source_node,
+                    "target": target_node,
+                    "steps": [
+                        {
+                            "text": f"открыть страницу {title}",
+                            "id": f"open-page-{target_node}",
+                            "data": None,
+                            "expects": [
+                                {
+                                    "text": f"открыта страница {title}",
+                                    "id": f"page-{target_node}-opened",
+                                    "data": None,
+                                }
+                            ],
+                            "line": 0,
+                        }
+                    ],
+                    "auto": True,
+                    "order": order,
+                }
+            )
+            known_edge_ids.add(edge_id)
+            order += 1
+    if direct_edges:
+        all_edges = [*all_edges, *direct_edges]
     # Resolve action keys for all edge steps in deterministic order.
     flat_steps = [step for edge in all_edges for step in edge.get("steps", [])]
     keys, key_problems = resolve_keys(
@@ -761,9 +813,12 @@ def attach_graph_model(
                         "routeNodes": list(start_route_nodes),
                     }
                 ]
+                standalone = case.get("standalone")
+                if standalone is None:
+                    standalone = table.get("standalone", True)
                 if case.get("links"):
                     expand_case(table["id"], case["id"], case["id"], node_id, segments, 0, role)
-                else:
+                elif standalone:
                     make_execution(table["id"], case["id"], segments, 0, role)
 
     for case in cases:

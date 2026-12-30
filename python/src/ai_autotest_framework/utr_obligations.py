@@ -78,6 +78,40 @@ BASE_BOUNDARY_PATTERNS: list[re.Pattern[str]] = [
     re.compile(rf"{WB_L}one\s+of{WB_R}", re.IGNORECASE),
 ]
 
+RU_UNITS = r"символ\w*|байт\w*|секунд\w*|минут\w*|час\w*|дн\w*|запис\w*|элемент\w*|файл\w*|%|px"
+RU_NEGATIVE_PATTERNS: list[re.Pattern[str]] = [
+    _word(r"не\s+мож(?:ет|ут|но)|невозможно|нельзя|запрещ\w*|не\s+должн\w*"),
+    _word(
+        r"не\s+(?:разреш\w*|допуска\w*|показ\w*|отображ\w*|сохран\w*|удал\w*|созда\w*|"
+        r"измен\w*|выбира\w*|выбр\w*|актив\w*|доступ\w*|работа\w*|открыва\w*)"
+    ),
+    _word(r"недоступ\w*|скрыт\w*|отклон\w*|отказ\w*|ошибк\w*"),
+    _word(r"только\s+для|доступ\s+запрещ\w*|нет\s+доступа"),
+    _word(r"(?:вернул\w*|показ\w*)\s+ошибк\w*"),
+]
+RU_BOUNDARY_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(rf"{WB_L}от\s+[−-]?\d+\s+до\s+\d+(?:\s*(?:{RU_UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}между\s+\d+\s+и\s+\d+(?:\s*(?:{RU_UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}не\s+(?:более|больше)\s+\d+(?:\s*(?:{RU_UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}не\s+(?:менее|меньше)\s+\d+(?:\s*(?:{RU_UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}(?:ровно|точно)\s+\d+(?:\s*(?:{RU_UNITS}))?{WB_R}", re.IGNORECASE),
+    re.compile(rf"{WB_L}\d+\s*(?:{RU_UNITS}){WB_R}", re.IGNORECASE),
+]
+RU_BRANCH_CONTEXT = _word(r"режим\w*|состояни\w*|статус\w*|вариант\w*|переключател\w*|параметр\w*")
+RU_CONDITIONAL_BRANCH = _word(r"если|когда|иначе|в\s+случае\s+ошибки")
+RU_OR_PATTERN = re.compile(r"\s+(?:или|либо)\s+", re.IGNORECASE)
+RU_NEGATIVE_SIGNAL = _word(
+    r"не|нельзя|невозможно|недоступ\w*|запрещ\w*|скрыт\w*|отклон\w*|отказ\w*|ошибк\w*|"
+    r"неактив\w*|отсутств\w*|не\s+показ\w*|не\s+работ\w*"
+)
+RU_BOUNDARY_EXPLICIT_SIGNAL = _word(
+    r"превыш\w*|лимит\w*|границ\w*|диапазон\w*|максимум\w*|минимум\w*|не\s+более|не\s+менее"
+)
+RU_BOUNDARY_GENERIC_SIGNAL = _word(
+    r"превыш\w*|лимит\w*|границ\w*|более|менее|больше|меньше|пуст\w*|ноль|0|максимум\w*|минимум\w*"
+)
+
+
 BRANCH_CONTEXT = _word(r"states?|modes?|status(?:es)?|options?|variants?|toggles?")
 CONDITIONAL_BRANCH = _word(r"if|else|otherwise|when|on\s+error|in\s+case")
 OR_PATTERN = re.compile(r"\s+or\s+", re.IGNORECASE)
@@ -260,13 +294,26 @@ def _mask_spans(text: str, patterns: list[Any]) -> str:
     return "".join(chars)
 
 
+def _obligation_ruleset(config: Any) -> str:
+    if not isinstance(config, dict):
+        return "en"
+    raw = config.get("obligationRuleset", config.get("obligation_ruleset"))
+    if raw == "auto":
+        lint = config.get("lint") or {}
+        raw = lint.get("ruleset") if isinstance(lint, dict) else None
+    return "ru" if str(raw or "en").lower().startswith("ru") else "en"
+
+
 def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
     text = str(text or "")
     obligations: list[Obligation] = []
-    negative_patterns = list(_cfg(config, "negativePatterns", "negative_patterns", BASE_NEGATIVE_PATTERNS)) + list(
+    ru = _obligation_ruleset(config) == "ru"
+    default_negative = RU_NEGATIVE_PATTERNS if ru else BASE_NEGATIVE_PATTERNS
+    default_boundary = RU_BOUNDARY_PATTERNS if ru else BASE_BOUNDARY_PATTERNS
+    negative_patterns = list(_cfg(config, "negativePatterns", "negative_patterns", default_negative)) + list(
         _cfg(config, "extraNegativePatterns", "extra_negative_patterns", []) or []
     )
-    boundary_patterns = list(_cfg(config, "boundaryPatterns", "boundary_patterns", BASE_BOUNDARY_PATTERNS)) + list(
+    boundary_patterns = list(_cfg(config, "boundaryPatterns", "boundary_patterns", default_boundary)) + list(
         _cfg(config, "extraBoundaryPatterns", "extra_boundary_patterns", []) or []
     )
     quoted_raw = _cfg(config, "quotedPattern", "quoted_pattern", QUOTED_PATTERN)
@@ -307,12 +354,15 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
 
     quoted_pattern = _as_pattern(quoted_raw)
     quoted = [match.group(1).strip() for match in quoted_pattern.finditer(text)]
-    or_pattern = _as_pattern(_cfg(config, "orPattern", "or_pattern", OR_PATTERN))
+    or_default = RU_OR_PATTERN if ru else OR_PATTERN
+    branch_default = RU_BRANCH_CONTEXT if ru else BRANCH_CONTEXT
+    cond_default = RU_CONDITIONAL_BRANCH if ru else CONDITIONAL_BRANCH
+    or_pattern = _as_pattern(_cfg(config, "orPattern", "or_pattern", or_default))
     has_or = or_pattern.search(scan_text) is not None
-    branch_context = _as_pattern(_cfg(config, "branchContextPattern", "branch_context_pattern", BRANCH_CONTEXT))
+    branch_context = _as_pattern(_cfg(config, "branchContextPattern", "branch_context_pattern", branch_default))
     has_branch_context = branch_context.search(scan_text) is not None
     cond_pattern = _as_pattern(
-        _cfg(config, "conditionalBranchPattern", "conditional_branch_pattern", CONDITIONAL_BRANCH)
+        _cfg(config, "conditionalBranchPattern", "conditional_branch_pattern", cond_default)
     )
     cond_match = cond_pattern.search(scan_text)
 
@@ -409,8 +459,10 @@ def _corpus_has_boundary_number(corpus: str, target: int) -> bool:
 
 def obligation_signal(obligation: Obligation, corpus: str, config: Any = None) -> bool:
     kind = obligation.get("kind")
+    ru = _obligation_ruleset(config) == "ru"
     if kind == "negative":
-        pattern = _as_pattern(_cfg(config, "negativeSignalPattern", "negative_signal_pattern", NEGATIVE_SIGNAL))
+        default_signal = RU_NEGATIVE_SIGNAL if ru else NEGATIVE_SIGNAL
+        pattern = _as_pattern(_cfg(config, "negativeSignalPattern", "negative_signal_pattern", default_signal))
         return pattern.search(corpus) is not None
     if kind == "boundary":
         targets = _boundary_numbers(
@@ -418,20 +470,22 @@ def obligation_signal(obligation: Obligation, corpus: str, config: Any = None) -
             _cfg(config, "wordNumbers", "word_numbers", WORD_NUMBERS),
         )
         if targets:
+            default_explicit = RU_BOUNDARY_EXPLICIT_SIGNAL if ru else BOUNDARY_EXPLICIT_SIGNAL
             explicit = _as_pattern(
                 _cfg(
                     config,
                     "boundaryExplicitSignalPattern",
                     "boundary_explicit_signal_pattern",
-                    BOUNDARY_EXPLICIT_SIGNAL,
+                    default_explicit,
                 )
             )
             return (
                 any(_corpus_has_boundary_number(corpus, number) for number in targets)
                 or explicit.search(corpus) is not None
             )
+        default_generic = RU_BOUNDARY_GENERIC_SIGNAL if ru else BOUNDARY_GENERIC_SIGNAL
         generic = _as_pattern(
-            _cfg(config, "boundaryGenericSignalPattern", "boundary_generic_signal_pattern", BOUNDARY_GENERIC_SIGNAL)
+            _cfg(config, "boundaryGenericSignalPattern", "boundary_generic_signal_pattern", default_generic)
         )
         return generic.search(corpus) is not None
     if kind == "branches":

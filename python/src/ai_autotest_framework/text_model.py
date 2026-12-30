@@ -145,6 +145,7 @@ def parse_text_model_file(
     table_route = ""
     table_graph = ""
     table_page_object = ""
+    table_standalone: bool | None = None
     roles: list[str] = []
     table_tags: list[str] = []
     states: list[dict[str, str]] = []
@@ -198,6 +199,7 @@ def parse_text_model_file(
                 "line": line_num,
                 "roles": None,
                 "path_states": None,
+                "standalone": None,
                 "steps": [],
                 "links": [],
             }
@@ -228,6 +230,12 @@ def parse_text_model_file(
                     roles = [item.strip().lower() for item in val.split(",") if item.strip()]
                 elif key == "tags":
                     table_tags = [item.strip().lower() for item in val.split(",") if item.strip()]
+                elif key in ("standalone", "link-only", "link_only"):
+                    lowered = val.strip().lower()
+                    if lowered in ("true", "yes", "on", "1", "false", "no", "off", "0"):
+                        table_standalone = lowered in ("true", "yes", "on", "1")
+                    else:
+                        problems.append(f'{where}: field "{key}" must be true or false')
                 elif key == "path":
                     states = _parse_states_line(val)
                 else:
@@ -247,7 +255,7 @@ def parse_text_model_file(
                 current_case["route"] = value
             continue
 
-        case_meta = re.match(r"^(roles?|tags|path):\s*(.*)$", trimmed, re.IGNORECASE)
+        case_meta = re.match(r"^(roles?|tags|path|standalone|link-only|link_only):\s*(.*)$", trimmed, re.IGNORECASE)
         if case_meta:
             key = case_meta.group(1).lower()
             value = case_meta.group(2).strip()
@@ -257,6 +265,12 @@ def parse_text_model_file(
                     problems.append(f"{where}: case role is empty")
                 else:
                     current_case["roles"] = list(dict.fromkeys(parsed_roles))
+            elif key in ("standalone", "link-only", "link_only"):
+                lowered = value.lower()
+                if lowered in ("true", "yes", "on", "1", "false", "no", "off", "0"):
+                    current_case["standalone"] = lowered in ("true", "yes", "on", "1")
+                else:
+                    problems.append(f"{where}: case field {key!r} must be true or false")
             elif key == "tags":
                 parsed_tags = [item.strip().lower() for item in value.split(",") if item.strip()]
                 current_case["tags"] = list(dict.fromkeys([*current_case["tags"], *parsed_tags]))
@@ -417,6 +431,8 @@ def parse_text_model_file(
         table["graphDeclared"] = table_graph
     if table_page_object:
         table["pageObject"] = table_page_object
+    if table_standalone is not None:
+        table["standalone"] = table_standalone
 
     action_index = 0
     check_index = 0
@@ -457,6 +473,7 @@ def parse_text_model_file(
                 "tags": raw_case["tags"],
                 "steps": steps,
                 **({"route": raw_case["route"]} if raw_case.get("route") else {}),
+                **({"standalone": raw_case["standalone"]} if raw_case.get("standalone") is not None else {}),
                 **(
                     {
                         "path": [state["title"] for state in raw_case["path_states"]],
@@ -726,6 +743,8 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
         lines.append(f"graph: {table['graphDeclared']}")
     if table.get("pageObject"):
         lines.append(f"page-object: {table['pageObject']}")
+    if table.get("standalone") is False:
+        lines.append("standalone: false")
     if table.get("sheet") and table.get("roles") and table["sheet"] != table["roles"][0]:
         lines.append(f"sheet: {table['sheet']}")
     if table.get("roles"):
@@ -752,6 +771,8 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
         lines.append(f"## tc{item['num']}{title_part}{req_part}{tag_part}")
         if item.get("route") and item.get("route") != table.get("route"):
             lines.append(f"route: {item['route']}")
+        if item.get("standalone") is not None and item.get("standalone") != table.get("standalone"):
+            lines.append(f"standalone: {'true' if item['standalone'] else 'false'}")
         table_roles = table.get("roles") or []
         if item.get("roles") and list(item["roles"]) != list(table_roles):
             lines.append(f"role: {', '.join(item['roles'])}")

@@ -447,6 +447,49 @@ export function extractUsedTestIds(dirs: readonly string[]): Set<string> {
     return used;
 }
 
+/// Return Page Object keys registered more than once: `action:key` / `check:key`.
+export function duplicatePageKeys(sourceText: string): string[] {
+    const sf = ts.createSourceFile("page.ts", sourceText, ts.ScriptTarget.Latest, true);
+    const counts = new Map<string, number>();
+    const record = (kind: string, key: string) => {
+        const id = `${kind}:${key}`;
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+    };
+    for (const stmt of sf.statements) {
+        if (ts.isExpressionStatement(stmt) && ts.isCallExpression(stmt.expression)) {
+            const call = stmt.expression;
+            if (
+                ts.isIdentifier(call.expression) &&
+                (call.expression.text === "action" || call.expression.text === "check") &&
+                call.arguments.length >= 1 &&
+                ts.isStringLiteralLike(call.arguments[0])
+            ) {
+                record(call.expression.text, call.arguments[0].text);
+            }
+        } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && ts.canHaveDecorators(stmt)) {
+            const visit = (node: ts.Node) => {
+                if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && ts.canHaveDecorators(node)) {
+                    for (const dec of ts.getDecorators(node) ?? []) {
+                        const expr = ts.isCallExpression(dec.expression) ? dec.expression.expression : dec.expression;
+                        const kind = ts.isIdentifier(expr)
+                            ? expr.text
+                            : ts.isPropertyAccessExpression(expr)
+                              ? expr.name.text
+                              : "";
+                        if ((kind === "action" || kind === "check") && ts.isCallExpression(dec.expression)) {
+                            const arg = dec.expression.arguments[0];
+                            if (arg && ts.isStringLiteralLike(arg)) record(kind, arg.text);
+                        }
+                    }
+                }
+                ts.forEachChild(node, visit);
+            };
+            visit(stmt);
+        }
+    }
+    return [...counts.entries()].filter(([, count]) => count > 1).map(([id]) => id).sort();
+}
+
 /// Resolve the Page Object module id for a table (`pageObject` shares one module).
 export function pageObjectId(
     tableId: string,

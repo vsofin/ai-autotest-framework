@@ -181,6 +181,12 @@ for method calls. A dynamically registered Page Object may declare
 `PAGE_ACTIONS` / `PAGE_CHECKS` to suppress stubs and drift for the keys the
 model uses. UTR obligation extraction ignores inline code and quoted literals
 and honours `utr.ignorePatterns`; branch terms still come from the original text.
+Set `utr.obligationRuleset: "ru-utr"` (or `"auto"`) to enable built-in Russian
+negative/boundary/branch patterns. Step data may reference `ctx.state` with
+`Data.ref("key")` or `{"$state": "key"}`. Table/case `standalone: false` skips
+standalone execution of a linked target case; direct-page links synthesize an
+`open-page-*` transition when no menu route exists; duplicate action/check keys
+are reported by verification and rejected by the runtime registry.
 
 `atf code-lint` checks Page Objects and `pageHelperDirs` for `forbidden-sleep`
 (fixed delays), `weak-literal-check` (assertions that only look for a literal

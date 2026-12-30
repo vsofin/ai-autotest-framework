@@ -6,7 +6,7 @@
 // and `process.env`.
 
 export { transliterate, slug, keyOf } from "./keys.js";
-export { Data, GENERATORS, createData, type DataOptions } from "./data.js";
+export { Data, GENERATORS, StateRef, createData, resolveData, type DataOptions } from "./data.js";
 export { normalizeEol, sameText, diffLine } from "./text.js";
 export {
     NotImplemented,
@@ -45,7 +45,13 @@ export function definePage(): PageRegistry {
     return {
         actions,
         checks,
-        action: (key, body) => actions.set(key, body),
-        check: (key, body) => checks.set(key, body),
+        action: (key, body) => {
+            if (actions.has(key)) throw new Error(`duplicate action key "${key}" in Page Object`);
+            actions.set(key, body);
+        },
+        check: (key, body) => {
+            if (checks.has(key)) throw new Error(`duplicate check key "${key}" in Page Object`);
+            checks.set(key, body);
+        },
     };
 }

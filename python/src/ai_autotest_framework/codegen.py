@@ -19,6 +19,7 @@ from .keys import key_of, slug
 from .page_ast import (
     analyze_page_object,
     declared_page_keys,
+    duplicate_page_keys,
     load_assertion_helpers,
     page_file_stem,
     page_object_id,
@@ -928,6 +929,8 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
         if not full_page_text:
             drift.append(f"missing Page Object: {stem}.py")
             continue
+        for duplicate in duplicate_page_keys(full_page_text):
+            drift.append(f'{stem}.py: duplicate {duplicate}')
         group_ids = {table["id"] for table in group_tables}
         group_cases = [case for case in model.get("tc", []) if case.get("table") in group_ids]
         declared = declared_page_keys(full_page_text)
@@ -974,6 +977,8 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
                         f"{graph_stem}.py: generated graph Page Object was edited by hand; "
                         "delete it or restore the generated version"
                     )
+            for duplicate in duplicate_page_keys(existing_graph_text):
+                drift.append(f'{graph_stem}.py: duplicate {duplicate}')
             declared = declared_page_keys(existing_graph_text)
             for key in expected_graph["actions"]:
                 if key not in declared["action"]:

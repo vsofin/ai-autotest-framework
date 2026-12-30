@@ -15,6 +15,7 @@ import { verifyGeneratedFiles } from "./codegen.js";
 import { caseStates, graphPageForCase, graphPageId, modelGraphs, routeKeysByCase } from "./graph.js";
 import {
     analyzePageObject,
+    duplicatePageKeys,
     extractUsedTestIds,
     loadAssertionHelpers,
     pageObjectId,
@@ -240,19 +241,21 @@ export function runCoreCheck(
     for (const table of model.tables) {
         const pageId = pageObjectId(table.id, tablesById);
         if (!pages.has(pageId)) {
-            pages.set(
-                pageId,
-                analyzePageObject(readPageModuleText(config.paths.pagesDir, pageId), { assertionHelpers }),
-            );
+            const pageText = readPageModuleText(config.paths.pagesDir, pageId);
+            pages.set(pageId, analyzePageObject(pageText, { assertionHelpers }));
+            for (const duplicate of duplicatePageKeys(pageText)) {
+                problems.push(`${pageId}: duplicate ${duplicate} in Page Object`);
+            }
         }
         pages.set(table.id, pages.get(pageId) as PageAnalysis);
     }
     for (const graph of modelGraphs(model)) {
         const graphStem = graphPageId(graph);
-        pages.set(
-            graphStem,
-            analyzePageObject(readPageModuleText(config.paths.pagesDir, graphStem), { assertionHelpers }),
-        );
+        const graphText = readPageModuleText(config.paths.pagesDir, graphStem);
+        pages.set(graphStem, analyzePageObject(graphText, { assertionHelpers }));
+        for (const duplicate of duplicatePageKeys(graphText)) {
+            problems.push(`${graphStem}: duplicate ${duplicate} in graph Page Object`);
+        }
     }
     const routeKeys = routeKeysByCase(model);
 

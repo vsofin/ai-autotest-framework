@@ -402,7 +402,42 @@ export function attachGraphModel(
             });
         }
     }
-    const allEdges = [...explicitEdges, ...autoEdges];
+    const directEdges: ModelEdge[] = [];
+    const knownEdgeIds = new Set([...explicitEdges, ...autoEdges].map((edge) => edge.id));
+    for (const item of cases) {
+        const sourceTable = tables.find((table) => table.id === item.table);
+        const sourceNode = sourceTable?.node ?? "";
+        if (!sourceNode || !nodeById.has(sourceNode)) continue;
+        for (const link of item.links ?? []) {
+            if (!nodeById.has(link.node)) continue;
+            if (shortestRoute(nodes, [...explicitEdges, ...autoEdges, ...directEdges], sourceNode, link.node) !== null) {
+                continue;
+            }
+            const target = nodeById.get(link.node);
+            const url = target?.url ?? "";
+            if (!url || /[:<>\[\]]/.test(url)) continue;
+            const edgeId = `direct-${sourceNode}-${link.node}`;
+            if (knownEdgeIds.has(edgeId)) continue;
+            const title = target?.title || link.node;
+            directEdges.push({
+                id: edgeId,
+                source: sourceNode,
+                target: link.node,
+                steps: [
+                    {
+                        text: `открыть страницу ${title}`,
+                        id: `open-page-${link.node}`,
+                        data: null,
+                        expects: [{ text: `открыта страница ${title}`, id: `page-${link.node}-opened` }],
+                    },
+                ],
+                auto: true,
+                order: order++,
+            });
+            knownEdgeIds.add(edgeId);
+        }
+    }
+    const allEdges = [...explicitEdges, ...autoEdges, ...directEdges];
     const flatSteps = allEdges.flatMap((edge) => edge.steps.map((step) => ({ step, edge })));
     const resolved = resolveKeys(
         flatSteps.map(({ step }) => ({ text: step.text, override: (step as any).override ?? step.id ?? null })),
@@ -683,7 +718,10 @@ export function attachGraphModel(
                     },
                 ];
                 if (item.links?.length) expandCase(table.id, item.id, item.id, table.node, segments, 0, role);
-                else makeExecution(table.id, item.id, segments, 0, role);
+                else {
+                    const standalone = item.standalone ?? table.standalone ?? true;
+                    if (standalone) makeExecution(table.id, item.id, segments, 0, role);
+                }
             }
         }
     }

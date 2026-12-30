@@ -13,11 +13,20 @@ import secrets
 import string
 import uuid as _uuid
 
-GENERATORS = {"text", "digits", "email", "int", "oneOf", "date", "env", "uuid", "unique"}
+GENERATORS = {"text", "digits", "email", "int", "oneOf", "date", "env", "uuid", "unique", "ref"}
 
 _LETTERS = string.ascii_lowercase
 _DIGITS = string.digits
 _serial = 0
+
+
+class StateRef:
+    """Lazy reference to a value in the current case/chain state."""
+    def __init__(self, key: str) -> None:
+        self.key = str(key)
+
+    def __repr__(self) -> str:
+        return f"StateRef({self.key!r})"
 
 
 def _pick(alphabet: str, length: int | str) -> str:
@@ -92,6 +101,10 @@ class DataGenerators:
         """Unique resource name with a prefix: ``default/hm-<hex>``."""
         base = str(prefix).strip() or "e2e"
         return f"{base}-{secrets.token_hex(4)}"
+
+    def ref(self, key: str) -> StateRef:
+        """Reference a value stored in ctx.state by another step or segment."""
+        return StateRef(str(key))
 
 
 def create_data(options: dict | None = None, email_domain: str | None = None) -> DataGenerators:

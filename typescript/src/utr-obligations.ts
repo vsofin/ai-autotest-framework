@@ -64,6 +64,39 @@ const BASE_BOUNDARY_PATTERNS: RegExp[] = [
     new RegExp(`${WB_L}one\\s+of${WB_R}`, "giu"),
 ];
 
+const RU_UNITS = "символ[\\p{L}\\p{N}_]*|байт[\\p{L}\\p{N}_]*|секунд[\\p{L}\\p{N}_]*|минут[\\p{L}\\p{N}_]*|час[\\p{L}\\p{N}_]*|дн[\\p{L}\\p{N}_]*|запис[\\p{L}\\p{N}_]*|элемент[\\p{L}\\p{N}_]*|файл[\\p{L}\\p{N}_]*|%|px";
+const RU_NEGATIVE_PATTERNS: RegExp[] = [
+    word("не\\s+мож(?:ет|ут|но)|невозможно|нельзя|запрещ[\\p{L}\\p{N}_]*|не\\s+должн[\\p{L}\\p{N}_]*"),
+    word(
+        "не\\s+(?:разреш[\\p{L}\\p{N}_]*|допуска[\\p{L}\\p{N}_]*|показ[\\p{L}\\p{N}_]*|отображ[\\p{L}\\p{N}_]*|сохран[\\p{L}\\p{N}_]*|удал[\\p{L}\\p{N}_]*|созда[\\p{L}\\p{N}_]*|" +
+            "измен[\\p{L}\\p{N}_]*|выбира[\\p{L}\\p{N}_]*|выбр[\\p{L}\\p{N}_]*|актив[\\p{L}\\p{N}_]*|доступ[\\p{L}\\p{N}_]*|работа[\\p{L}\\p{N}_]*|открыва[\\p{L}\\p{N}_]*)",
+    ),
+    word("недоступ[\\p{L}\\p{N}_]*|скрыт[\\p{L}\\p{N}_]*|отклон[\\p{L}\\p{N}_]*|отказ[\\p{L}\\p{N}_]*|ошибк[\\p{L}\\p{N}_]*"),
+    word("только\\s+для|доступ\\s+запрещ[\\p{L}\\p{N}_]*|нет\\s+доступа"),
+    word("(?:вернул[\\p{L}\\p{N}_]*|показ[\\p{L}\\p{N}_]*)\\s+ошибк[\\p{L}\\p{N}_]*"),
+];
+const RU_BOUNDARY_PATTERNS: RegExp[] = [
+    new RegExp(`${WB_L}от\\s+[−-]?\\d+\\s+до\\s+\\d+(?:\\s*(?:${RU_UNITS}))?${WB_R}`, "giu"),
+    new RegExp(`${WB_L}между\\s+\\d+\\s+и\\s+\\d+(?:\\s*(?:${RU_UNITS}))?${WB_R}`, "giu"),
+    new RegExp(`${WB_L}не\\s+(?:более|больше)\\s+\\d+(?:\\s*(?:${RU_UNITS}))?${WB_R}`, "giu"),
+    new RegExp(`${WB_L}не\\s+(?:менее|меньше)\\s+\\d+(?:\\s*(?:${RU_UNITS}))?${WB_R}`, "giu"),
+    new RegExp(`${WB_L}(?:ровно|точно)\\s+\\d+(?:\\s*(?:${RU_UNITS}))?${WB_R}`, "giu"),
+    new RegExp(`${WB_L}\\d+\\s*(?:${RU_UNITS})${WB_R}`, "giu"),
+];
+const RU_BRANCH_CONTEXT = word("режим[\\p{L}\\p{N}_]*|состояни[\\p{L}\\p{N}_]*|статус[\\p{L}\\p{N}_]*|вариант[\\p{L}\\p{N}_]*|переключател[\\p{L}\\p{N}_]*|параметр[\\p{L}\\p{N}_]*");
+const RU_CONDITIONAL_BRANCH = word("если|когда|иначе|в\\s+случае\\s+ошибки");
+const RU_OR_PATTERN = /\s+(?:или|либо)\s+/i;
+const RU_NEGATIVE_SIGNAL = word(
+    "не|нельзя|невозможно|недоступ[\\p{L}\\p{N}_]*|запрещ[\\p{L}\\p{N}_]*|скрыт[\\p{L}\\p{N}_]*|отклон[\\p{L}\\p{N}_]*|отказ[\\p{L}\\p{N}_]*|ошибк[\\p{L}\\p{N}_]*|" +
+        "неактив[\\p{L}\\p{N}_]*|отсутств[\\p{L}\\p{N}_]*|не\\s+показ[\\p{L}\\p{N}_]*|не\\s+работ[\\p{L}\\p{N}_]*",
+);
+const RU_BOUNDARY_EXPLICIT_SIGNAL = word(
+    "превыш[\\p{L}\\p{N}_]*|лимит[\\p{L}\\p{N}_]*|границ[\\p{L}\\p{N}_]*|диапазон[\\p{L}\\p{N}_]*|максимум[\\p{L}\\p{N}_]*|минимум[\\p{L}\\p{N}_]*|не\\s+более|не\\s+менее",
+);
+const RU_BOUNDARY_GENERIC_SIGNAL = word(
+    "превыш[\\p{L}\\p{N}_]*|лимит[\\p{L}\\p{N}_]*|границ[\\p{L}\\p{N}_]*|более|менее|больше|меньше|пуст[\\p{L}\\p{N}_]*|ноль|0|максимум[\\p{L}\\p{N}_]*|минимум[\\p{L}\\p{N}_]*",
+);
+
 const BRANCH_CONTEXT = word("states?|modes?|status(?:es)?|options?|variants?|toggles?");
 const CONDITIONAL_BRANCH = word("if|else|otherwise|when|on\\s+error|in\\s+case");
 const OR_PATTERN = /\s+or\s+/i;
@@ -190,15 +223,23 @@ function maskSpans(text: string, patterns: readonly RegExp[]): string {
     return chars.join("");
 }
 
+function obligationRuleset(config?: UtrObligationConfig): "en" | "ru" {
+    const raw = (config as { obligationRuleset?: string; lint?: { ruleset?: string } } | undefined)?.obligationRuleset;
+    let value: string | undefined = raw;
+    if (value === "auto") value = (config as { lint?: { ruleset?: string } } | undefined)?.lint?.ruleset;
+    return String(value ?? "en").toLowerCase().startsWith("ru") ? "ru" : "en";
+}
+
 /// Extract testing obligations from UTR requirement text (Level 2).
 export function extractObligations(text: string, config?: UtrObligationConfig): Obligation[] {
     const obligations: Obligation[] = [];
+    const ru = obligationRuleset(config) === "ru";
     const negativePatterns = [
-        ...(config?.negativePatterns ?? BASE_NEGATIVE_PATTERNS),
+        ...(config?.negativePatterns ?? (ru ? RU_NEGATIVE_PATTERNS : BASE_NEGATIVE_PATTERNS)),
         ...(config?.extraNegativePatterns ?? []),
     ];
     const boundaryPatterns = [
-        ...(config?.boundaryPatterns ?? BASE_BOUNDARY_PATTERNS),
+        ...(config?.boundaryPatterns ?? (ru ? RU_BOUNDARY_PATTERNS : BASE_BOUNDARY_PATTERNS)),
         ...(config?.extraBoundaryPatterns ?? []),
     ];
     const quotedRaw = config?.quotedPattern ?? QUOTED_PATTERN;
@@ -245,10 +286,13 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
         quotedRaw.flags.includes("g") ? quotedRaw.flags : `${quotedRaw.flags}g`,
     );
     const quoted = [...text.matchAll(quotedRx)].map((m) => m[1].trim());
-    const orPattern = config?.orPattern ?? OR_PATTERN;
+    const orPattern = config?.orPattern ?? (ru ? RU_OR_PATTERN : OR_PATTERN);
     const hasOr = testPattern(orPattern, scanText);
-    const hasBranchContext = testPattern(config?.branchContextPattern ?? BRANCH_CONTEXT, scanText);
-    const condRx = config?.conditionalBranchPattern ?? CONDITIONAL_BRANCH;
+    const hasBranchContext = testPattern(
+        config?.branchContextPattern ?? (ru ? RU_BRANCH_CONTEXT : BRANCH_CONTEXT),
+        scanText,
+    );
+    const condRx = config?.conditionalBranchPattern ?? (ru ? RU_CONDITIONAL_BRANCH : CONDITIONAL_BRANCH);
     condRx.lastIndex = 0;
     const condMatch = condRx.exec(scanText);
 
@@ -370,18 +414,29 @@ export function obligationSignal(
     corpus: string,
     config?: UtrObligationConfig,
 ): boolean {
+    const ru = obligationRuleset(config) === "ru";
     if (obligation.kind === "negative") {
-        return testPattern(config?.negativeSignalPattern ?? NEGATIVE_SIGNAL, corpus);
+        return testPattern(
+            config?.negativeSignalPattern ?? (ru ? RU_NEGATIVE_SIGNAL : NEGATIVE_SIGNAL),
+            corpus,
+        );
     }
     if (obligation.kind === "boundary") {
         const targets = boundaryNumbers(obligation.cue, config?.wordNumbers ?? WORD_NUMBERS);
         if (targets.length > 0) {
             return (
                 targets.some((n) => corpusHasBoundaryNumber(corpus, n)) ||
-                testPattern(config?.boundaryExplicitSignalPattern ?? BOUNDARY_EXPLICIT_SIGNAL, corpus)
+                testPattern(
+                    config?.boundaryExplicitSignalPattern ??
+                        (ru ? RU_BOUNDARY_EXPLICIT_SIGNAL : BOUNDARY_EXPLICIT_SIGNAL),
+                    corpus,
+                )
             );
         }
-        return testPattern(config?.boundaryGenericSignalPattern ?? BOUNDARY_GENERIC_SIGNAL, corpus);
+        return testPattern(
+            config?.boundaryGenericSignalPattern ?? (ru ? RU_BOUNDARY_GENERIC_SIGNAL : BOUNDARY_GENERIC_SIGNAL),
+            corpus,
+        );
     }
     if (obligation.kind === "branches") {
         if (obligation.cue.includes(" / ")) {
