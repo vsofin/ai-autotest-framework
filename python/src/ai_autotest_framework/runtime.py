@@ -26,9 +26,27 @@ try:
 except ImportError:  # pragma: no cover - Allure is an optional runtime dependency
     _allure = None
 
-from .data import GENERATORS, Data, create_data
+from .data import GENERATORS, Data, StateRef, create_data
 from .keys import key_of, slug, transliterate
 from .text import diff_line, normalize_eol, same_text
+
+
+def resolve_data(value: Any, state: dict[str, Any]) -> Any:
+    """Resolve lazy state references in step/expectation data recursively."""
+    if isinstance(value, StateRef):
+        if value.key not in state:
+            raise KeyError(f"ATF state key {value.key!r} is not set")
+        return state[value.key]
+    if isinstance(value, dict):
+        if set(value) == {"$state"} or set(value) == {"$ref"}:
+            key = value.get("$state", value.get("$ref"))
+            if key not in state:
+                raise KeyError(f"ATF state key {key!r} is not set")
+            return state[key]
+        return {key: resolve_data(item, state) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_data(item, state) for item in value]
+    return value
 
 
 class NotImplementedStep(NotImplementedError):
@@ -231,6 +249,8 @@ class PageRegistry:
 
     def action(self, key: str, fn: Callable[..., Any] | None = None):
         def register(func: Callable[..., Any]):
+            if key in self.actions:
+                raise ValueError(f'duplicate action key "{key}" in Page Object')
             self.actions[key] = func
             return func
 
@@ -240,6 +260,8 @@ class PageRegistry:
 
     def check(self, key: str, fn: Callable[..., Any] | None = None):
         def register(func: Callable[..., Any]):
+            if key in self.checks:
+                raise ValueError(f'duplicate check key "{key}" in Page Object')
             self.checks[key] = func
             return func
 
@@ -378,14 +400,14 @@ def run_case(
             if action is None:
                 raise NotImplementedStep(f"not implemented: {key}")
             with case_step(step.get("text") or key):
-                action(context, step.get("data"))
+                action(context, resolve_data(step.get("data"), context.state))
             for expectation in step.get("expects", []):
                 check_key = expectation.get("id") or slug(expectation.get("text", ""))
                 check = checks.get(check_key)
                 if check is None:
                     raise NotImplementedStep(f"not implemented: {check_key}")
                 with case_step(expectation.get("text") or check_key):
-                    check(context, expectation.get("data"))
+                    check(context, resolve_data(expectation.get("data"), context.state))
     finally:
         resources.cleanup()
 
@@ -436,14 +458,14 @@ def run_chain(
             if action is None:
                 raise NotImplementedStep(f"not implemented: {key}")
             with case_step(step.get("text") or key):
-                action(segment_context, step.get("data"))
+                action(segment_context, resolve_data(step.get("data"), segment_context.state))
             for expectation in step.get("expects", []):
                 check_key = expectation.get("id") or slug(expectation.get("text", ""))
                 check = segment_checks.get(check_key)
                 if check is None:
                     raise NotImplementedStep(f"not implemented: {check_key}")
                 with case_step(expectation.get("text") or check_key):
-                    check(segment_context, expectation.get("data"))
+                    check(segment_context, resolve_data(expectation.get("data"), segment_context.state))
 
     try:
         for segment in data.get("segments", []):
@@ -474,6 +496,7 @@ __all__ = [
     "PageContext",
     "PageRegistry",
     "ResourceTracker",
+    "StateRef",
     "assertion",
     "create_data",
     "define_page",
@@ -486,6 +509,7 @@ __all__ = [
     "open_page",
     "run_case",
     "run_chain",
+    "resolve_data",
     "same_text",
     "slug",
     "transliterate",

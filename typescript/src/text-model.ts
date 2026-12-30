@@ -176,6 +176,7 @@ export function parseTextModelFile(
     let tableRoute = "";
     let tableGraph = "";
     let tablePageObject = "";
+    let tableStandalone: boolean | null = null;
     let roles: string[] = [];
     let tableTags: string[] = [];
     let states: ModelState[] = [];
@@ -190,6 +191,7 @@ export function parseTextModelFile(
         route: string | null;
         roles: string[] | null;
         pathStates: ModelState[] | null;
+        standalone: boolean | null;
         links: ModelLink[];
         steps: Array<{
             text: string;
@@ -262,6 +264,7 @@ export function parseTextModelFile(
                 route: null,
                 roles: null,
                 pathStates: null,
+                standalone: null,
                 links: [],
                 steps: [],
             };
@@ -284,6 +287,15 @@ export function parseTextModelFile(
                 else if (key === "graph" || key === "graph-id" || key === "graph_id") tableGraph = val.trim();
                 else if (key === "page-object" || key === "page_object" || key === "pageobject") {
                     tablePageObject = val.trim();
+                } else if (key === "standalone" || key === "link-only" || key === "link_only") {
+                    const lowered = val.trim().toLowerCase();
+                    if (["true", "yes", "on", "1", "false", "no", "off", "0"].includes(lowered)) {
+                        const truthy = ["true", "yes", "on", "1"].includes(lowered);
+                        // `link-only: true` means "only as a chain segment", the inverse of `standalone`.
+                        tableStandalone = key === "standalone" ? truthy : !truthy;
+                    } else {
+                        problems.push(`${where}: field "${key}" must be true or false`);
+                    }
                 }
                 else if (key === "role" || key === "roles") {
                     roles = val
@@ -316,7 +328,7 @@ export function parseTextModelFile(
         }
 
         // Case-level overrides: `role:`, `tags:`, `path:`.
-        const caseMeta = /^(roles?|tags|path):\s*(.*)$/i.exec(trimmed);
+        const caseMeta = /^(roles?|tags|path|standalone|link-only|link_only):\s*(.*)$/i.exec(trimmed);
         if (caseMeta) {
             const key = caseMeta[1].toLowerCase();
             const value = caseMeta[2].trim();
@@ -327,6 +339,15 @@ export function parseTextModelFile(
                     .filter(Boolean);
                 if (!parsed.length) problems.push(`${where}: case role is empty`);
                 else currentCase.roles = [...new Set(parsed)];
+            } else if (key === "standalone" || key === "link-only" || key === "link_only") {
+                const lowered = value.toLowerCase();
+                if (["true", "yes", "on", "1", "false", "no", "off", "0"].includes(lowered)) {
+                    const truthy = ["true", "yes", "on", "1"].includes(lowered);
+                    // `link-only: true` means "only as a chain segment", the inverse of `standalone`.
+                    currentCase.standalone = key === "standalone" ? truthy : !truthy;
+                } else {
+                    problems.push(`${where}: case field "${key}" must be true or false`);
+                }
             } else if (key === "tags") {
                 const parsed = value
                     .split(",")
@@ -493,6 +514,7 @@ export function parseTextModelFile(
         ...(tableRoute ? { route: tableRoute } : {}),
         ...(tableGraph ? { graphDeclared: tableGraph } : {}),
         ...(tablePageObject ? { pageObject: tablePageObject } : {}),
+        ...(tableStandalone !== null ? { standalone: tableStandalone } : {}),
         sheet,
         epic: tableMeta.epics.length === 1 ? tableMeta.epics[0] : null,
         feature: tableMeta.features.length === 1 ? tableMeta.features[0] : null,
@@ -544,6 +566,7 @@ export function parseTextModelFile(
             tags: rawCase.tags,
             steps,
             ...(rawCase.route ? { route: rawCase.route } : {}),
+            ...(rawCase.standalone !== null ? { standalone: rawCase.standalone } : {}),
             ...(rawCase.pathStates
                 ? { path: rawCase.pathStates.map((state) => state.title), states: rawCase.pathStates }
                 : { path: tablePath }),
@@ -752,6 +775,20 @@ export function loadTextModelDir(
         }
     }
 
+    // `standalone: false` only means something for chain segments of a graph.
+    if (!graphs.length) {
+        for (const table of tables) {
+            if (table.standalone === false) {
+                problems.push(`${table.id}: standalone: false has no effect without a graph; remove it or declare a graph`);
+            }
+        }
+        for (const item of tc) {
+            if (item.standalone === false) {
+                problems.push(`case ${item.id}: standalone: false has no effect without a graph; remove it or declare a graph`);
+            }
+        }
+    }
+
     // Check UI requirement coverage (except deferred epics).
     if (requirements) {
         const covered = new Set(tc.flatMap((item) => item.reqs));
@@ -822,6 +859,7 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
     if (table.route) lines.push(`route: ${table.route}`);
     if (table.graphDeclared) lines.push(`graph: ${table.graphDeclared}`);
     if (table.pageObject) lines.push(`page-object: ${table.pageObject}`);
+    if (table.standalone === false) lines.push("standalone: false");
     if (table.sheet && table.sheet !== table.roles[0]) {
         lines.push(`sheet: ${table.sheet}`);
     }
@@ -848,6 +886,9 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
         const titlePart = item.title ? `: ${item.title}` : "";
         lines.push(`## tc${item.num}${titlePart}${reqPart}${tagPart}`);
         if (item.route && item.route !== table.route) lines.push(`route: ${item.route}`);
+        if (item.standalone !== null && item.standalone !== undefined && item.standalone !== table.standalone) {
+            lines.push(`standalone: ${item.standalone ? "true" : "false"}`);
+        }
         if (item.roles.length && item.roles.join(",") !== (table.roles ?? []).join(",")) {
             lines.push(`role: ${item.roles.join(", ")}`);
         }

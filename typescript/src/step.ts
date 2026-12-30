@@ -5,6 +5,7 @@
 // create Allure (or Playwright) steps around every action and expectation.
 
 import { slug } from "./keys.js";
+import { resolveData } from "./data.js";
 
 export class NotImplemented extends Error {
     constructor(key: string) {
@@ -243,14 +244,14 @@ export async function runCase(data: CaseData, context: RunCaseContext): Promise<
             const action = actions.get(key);
             if (!action) throw new NotImplemented(key);
             await runStep(context.step, modelStep.text, async () => {
-                await action(pageContext, modelStep.data);
+                await action(pageContext, resolveData(modelStep.data, pageContext.state as Record<string, unknown>));
             });
             for (const expectation of modelStep.expects ?? []) {
                 const checkKey = expectation.id ?? slug(expectation.text);
                 const check = checks.get(checkKey);
                 if (!check) throw new NotImplemented(checkKey);
                 await runStep(context.step, expectation.text, async () => {
-                    await check(pageContext, expectation.data ?? null);
+                    await check(pageContext, resolveData(expectation.data ?? null, pageContext.state as Record<string, unknown>));
                 });
             }
         }
@@ -290,14 +291,14 @@ export async function runChain(data: CaseChainData, context: RunCaseContext): Pr
                     const action = actions.get(key);
                     if (!action) throw new NotImplemented(key);
                     await runStep(context.step, modelStep.text, async () => {
-                        await action(segmentContext, modelStep.data);
+                        await action(segmentContext, resolveData(modelStep.data, segmentContext.state as Record<string, unknown>));
                     });
                     for (const expectation of modelStep.expects ?? []) {
                         const checkKey = expectation.id ?? slug(expectation.text);
                         const check = checks.get(checkKey);
                         if (!check) throw new NotImplemented(checkKey);
                         await runStep(context.step, expectation.text, async () => {
-                            await check(segmentContext, expectation.data ?? null);
+                            await check(segmentContext, resolveData(expectation.data ?? null, segmentContext.state as Record<string, unknown>));
                         });
                     }
                 }

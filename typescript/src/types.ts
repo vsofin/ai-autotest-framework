@@ -76,6 +76,8 @@ export interface ModelTable {
     graphDeclared?: string | null;
     /// Reuse the Page Object module of another table (shared page object).
     pageObject?: string | null;
+    /// Whether cases of this table get standalone executions (default: true).
+    standalone?: boolean | null;
     /// Node reached by graph route steps before the table steps run. Defaults
     /// to `node`; a static predecessor lets table steps open a dynamic target.
     route?: string | null;
@@ -111,6 +113,8 @@ export interface ModelCase {
     path?: string[];
     /// Per-case screen chain override (`path:` after the case header).
     states?: ModelState[];
+    /// Per-case standalone execution override (`standalone: false`).
+    standalone?: boolean | null;
 }
 
 export interface ModelNode {
@@ -256,6 +260,9 @@ export interface UtrObligationConfig {
     /// Patterns whose matched text is ignored before obligation extraction
     /// (for example project-specific UI labels).
     ignorePatterns?: RegExp[];
+    /// Built-in obligation pattern set: English (default), Russian, or auto
+    /// (follow `lint.ruleset`).
+    obligationRuleset?: "en" | "ru" | "ru-utr" | "auto";
     /// Branch detection patterns.
     branchContextPattern?: RegExp;
     conditionalBranchPattern?: RegExp;

@@ -11,7 +11,7 @@ import ts from "typescript";
 
 import { keyOf, slug } from "./keys.js";
 import { compareCodePoints, sameText } from "./text.js";
-import { analyzePageObject, loadAssertionHelpers, pageObjectId, readPageModuleText } from "./page-ast.js";
+import { analyzePageObject, duplicatePageKeys, loadAssertionHelpers, pageObjectId, readPageModuleText } from "./page-ast.js";
 import { graphForTable, graphPageId, modelGraphs } from "./graph.js";
 import { isDataCall } from "./text-model.js";
 import type {
@@ -897,6 +897,9 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         }
         const groupIds = new Set(groupTables.map((table) => table.id));
         const groupCases = model.tc.filter((item) => groupIds.has(item.table));
+        for (const duplicate of duplicatePageKeys(fullPageText)) {
+            drift.push(`${pageId}.ts: duplicate ${duplicate}`);
+        }
         const declared = declaredPageKeys(fullPageText);
         const expected = expectedTableKeys(groupCases);
         for (const key of expected.actions.keys()) {
@@ -937,6 +940,9 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
                         ? `${id}.ts: generated graph Page Object is out of date; run \`generate\``
                         : `${id}.ts: generated graph Page Object was edited by hand; delete it or restore the generated version`,
                 );
+            }
+            for (const duplicate of duplicatePageKeys(fullPageText)) {
+                drift.push(`${id}.ts: duplicate ${duplicate}`);
             }
             const declared = declaredPageKeys(fullPageText);
             for (const key of expected.actions.keys()) {

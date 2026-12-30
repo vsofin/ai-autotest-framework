@@ -370,6 +370,10 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
                     re.compile(raw)
                 except re.error as error:
                     raise ValueError(f'{where(f"utr.ignorePatterns[{index}]")}: {error}') from error
+    if isinstance(utr_cfg, dict):
+        ruleset = utr_cfg.get("obligationRuleset", utr_cfg.get("obligation_ruleset"))
+        if ruleset is not None and ruleset not in ("en", "ru", "ru-utr", "auto"):
+            raise ValueError(f'{where("utr.obligationRuleset")} must be "en", "ru", "ru-utr" or "auto"')
     if isinstance(utr_cfg, dict) and utr_cfg.get("lint") is not None:
         lint = utr_cfg["lint"]
         if not isinstance(lint, dict):

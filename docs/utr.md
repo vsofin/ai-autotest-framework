@@ -81,6 +81,11 @@ offsets, so alternatives written as literals stay provable.
 `utr.ignorePatterns` takes `RegExp` values in TypeScript and regex strings (or
 compiled patterns) in Python.
 
+`utr.obligationRuleset` selects the built-in pattern set: `"en"` (default),
+`"ru"` or `"ru-utr"` for the Russian negative, boundary and branch patterns, and
+`"auto"` to follow `utr.lint.ruleset`. Custom `negativePatterns` and
+`boundaryPatterns` still replace the defaults of the selected set.
+
 `atf check` fails on an uncovered obligation. A project that still has
 legacy gaps pins their number in `completeness.obligationsUncovered` of the
 baseline file; a new gap fails the ratchet. `atf completeness --baseline`

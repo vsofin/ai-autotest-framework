@@ -402,7 +402,42 @@ export function attachGraphModel(
             });
         }
     }
-    const allEdges = [...explicitEdges, ...autoEdges];
+    const directEdges: ModelEdge[] = [];
+    const knownEdgeIds = new Set([...explicitEdges, ...autoEdges].map((edge) => edge.id));
+    for (const item of cases) {
+        const sourceTable = tables.find((table) => table.id === item.table);
+        const sourceNode = sourceTable?.node ?? "";
+        if (!sourceNode || !nodeById.has(sourceNode)) continue;
+        for (const link of item.links ?? []) {
+            if (!nodeById.has(link.node)) continue;
+            if (shortestRoute(nodes, [...explicitEdges, ...autoEdges, ...directEdges], sourceNode, link.node) !== null) {
+                continue;
+            }
+            const target = nodeById.get(link.node);
+            const url = target?.url ?? "";
+            if (!url || /[:<>\[\]]/.test(url)) continue;
+            const edgeId = `direct-${sourceNode}-${link.node}`;
+            if (knownEdgeIds.has(edgeId)) continue;
+            const title = target?.title || link.node;
+            directEdges.push({
+                id: edgeId,
+                source: sourceNode,
+                target: link.node,
+                steps: [
+                    {
+                        text: `открыть страницу ${title}`,
+                        id: `open-page-${link.node}`,
+                        data: null,
+                        expects: [{ text: `открыта страница ${title}`, id: `page-${link.node}-opened` }],
+                    },
+                ],
+                auto: true,
+                order: order++,
+            });
+            knownEdgeIds.add(edgeId);
+        }
+    }
+    const allEdges = [...explicitEdges, ...autoEdges, ...directEdges];
     const flatSteps = allEdges.flatMap((edge) => edge.steps.map((step) => ({ step, edge })));
     const resolved = resolveKeys(
         flatSteps.map(({ step }) => ({ text: step.text, override: (step as any).override ?? step.id ?? null })),
@@ -614,6 +649,15 @@ export function attachGraphModel(
             })),
         });
     };
+    // Cases reached by at least one valid link run as chain segments, so
+    // `standalone: false` is legitimate for them.
+    const linkTargets = new Set<string>();
+    for (const item of cases) {
+        for (const link of item.links ?? []) {
+            if (invalidLinks.has(link)) continue;
+            for (const caseId of link.cases) linkTargets.add(caseId);
+        }
+    }
     const expandCase = (
         sourceTableId: string,
         sourceCaseId: string,
@@ -622,10 +666,21 @@ export function attachGraphModel(
         segments: ModelSegment[],
         usedLinks: number,
         role: string,
+        standalone: boolean,
     ) => {
         const item = caseById.get(currentCaseId)!;
         const links = (item.links ?? []).filter((link) => !invalidLinks.has(link));
         if (!links.length) {
+            // A chain source whose links are all invalid falls back to its own
+            // execution, unless it opted out of standalone runs.
+            if (currentCaseId === sourceCaseId && !standalone) {
+                if (!linkTargets.has(currentCaseId)) {
+                    problems.push(
+                        `${fileLabel}: case "${currentCaseId}" sets standalone: false but is not a link target, so it would produce no test`,
+                    );
+                }
+                return;
+            }
             makeExecution(sourceTableId, sourceCaseId, segments, usedLinks, role);
             return;
         }
@@ -653,7 +708,7 @@ export function attachGraphModel(
                     },
                 ];
                 if (targetCase?.links?.length) {
-                    expandCase(sourceTableId, sourceCaseId, targetCaseId, link.node, nextSegments, usedLinks + 1, role);
+                    expandCase(sourceTableId, sourceCaseId, targetCaseId, link.node, nextSegments, usedLinks + 1, role, standalone);
                 } else {
                     makeExecution(sourceTableId, sourceCaseId, nextSegments, usedLinks + 1, role);
                 }
@@ -682,8 +737,14 @@ export function attachGraphModel(
                         routeNodes: [...startRouteNodes],
                     },
                 ];
-                if (item.links?.length) expandCase(table.id, item.id, item.id, table.node, segments, 0, role);
-                else makeExecution(table.id, item.id, segments, 0, role);
+                const standalone = item.standalone ?? table.standalone ?? true;
+                if (item.links?.length) expandCase(table.id, item.id, item.id, table.node, segments, 0, role, standalone);
+                else if (standalone) makeExecution(table.id, item.id, segments, 0, role);
+                else if (!linkTargets.has(item.id)) {
+                    problems.push(
+                        `${fileLabel}: case "${item.id}" sets standalone: false but is not a link target, so it would produce no test`,
+                    );
+                }
             }
         }
     }

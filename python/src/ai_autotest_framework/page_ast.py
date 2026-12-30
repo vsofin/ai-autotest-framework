@@ -473,6 +473,31 @@ def analyze_page_object(source_text: str, assertion_helpers: set[str] | None = N
     return {"actions": actions, "checks": checks, "testIds": test_ids}
 
 
+def duplicate_page_keys(source_text: str) -> list[str]:
+    """Return Page Object keys registered more than once: `action:key` / `check:key`."""
+    try:
+        tree = ast.parse(source_text)
+    except SyntaxError:
+        return []
+    counts: dict[tuple[str, str], int] = {}
+    for statement in _module_and_class_statements(tree.body):
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+            call = statement.value
+            kind = _name_call_kind(call)
+            key = _const_str(call.args[0]) if kind and call.args else None
+            if kind and key:
+                counts[(kind, key)] = counts.get((kind, key), 0) + 1
+    # Every decorated function counts at any nesting depth, and a function with
+    # several decorators registers every one of them (parity with TypeScript).
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                parsed = _decorator_key(decorator)
+                if parsed:
+                    counts[parsed] = counts.get(parsed, 0) + 1
+    return [f"{kind}:{key}" for (kind, key), count in sorted(counts.items()) if count > 1]
+
+
 def declared_page_keys(source_text: str) -> dict[str, set[str]]:
     """Extract all action/check keys declared in Python Page Object text."""
     action: set[str] = set()

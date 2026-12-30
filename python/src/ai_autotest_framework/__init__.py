@@ -73,7 +73,7 @@ from .coverage import (
 from .coverage import (
     format_table as format_coverage_table,
 )
-from .data import GENERATORS, Data, create_data
+from .data import GENERATORS, Data, StateRef, create_data
 from .graph import (
     case_states,
     graph_for_table,
@@ -137,6 +137,7 @@ from .results import (
     write_results_manifest,
 )
 from .runner import analyze_core_optimal, run_core_check
+from .runtime import resolve_data
 from .testid_gate import (
     MIN_REASON,
     empty_policy,
@@ -179,7 +180,7 @@ try:
 
     __version__ = _metadata_version("ai-autotest-framework")
 except Exception:  # source checkout without installed metadata
-    __version__ = "0.6.0"
+    __version__ = "0.7.0"
 
 __all__ = [
     "CONFIG_NAMES",
@@ -188,6 +189,7 @@ __all__ = [
     "MIN_REASON",
     "OPTIMAL_VERSION",
     "REQUIREMENT_CODE",
+    "StateRef",
     "__version__",
     "analyze_completeness",
     "analyze_code",
@@ -299,6 +301,7 @@ __all__ = [
     "render_page_stub",
     "render_spec",
     "render_traceability",
+    "resolve_data",
     "resolve_keys",
     "route_keys_by_case",
     "resolve_paths",

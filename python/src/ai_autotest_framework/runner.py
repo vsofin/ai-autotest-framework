@@ -14,7 +14,13 @@ from .config import model_options
 from .graph import case_states, graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import load_model_source, read_page_text
-from .page_ast import analyze_page_object, extract_used_test_ids, load_assertion_helpers, page_object_id
+from .page_ast import (
+    analyze_page_object,
+    duplicate_page_keys,
+    extract_used_test_ids,
+    load_assertion_helpers,
+    page_object_id,
+)
 from .requirements import (
     check_retired_codes,
     epic_of,
@@ -177,13 +183,17 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
     for table in model.get("tables", []):
         page_id = page_object_id(table["id"], tables_by_id)
         if page_id not in pages:
-            pages[page_id] = analyze_page_object(
-                read_page_text(paths["pagesDir"], page_id), assertion_helpers
-            )
+            page_text = read_page_text(paths["pagesDir"], page_id)
+            pages[page_id] = analyze_page_object(page_text, assertion_helpers)
+            for duplicate in duplicate_page_keys(page_text):
+                problems.append(f"{page_id}: duplicate {duplicate} in Page Object")
         pages[table["id"]] = pages[page_id]
     for graph in model_graphs(model):
         graph_stem = graph_page_id(graph)
-        pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem), assertion_helpers)
+        graph_text = read_page_text(paths["pagesDir"], graph_stem)
+        pages[graph_stem] = analyze_page_object(graph_text, assertion_helpers)
+        for duplicate in duplicate_page_keys(graph_text):
+            problems.append(f"{graph_stem}: duplicate {duplicate} in graph Page Object")
     route_keys = route_keys_by_case(model)
     graphs = model.get("graphs") or []
     fallback_graph_id = (model.get("graph") or {}).get("id") or (

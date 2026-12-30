@@ -348,6 +348,12 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
             throw new Error(`${where("graph.maxLinks")} must be a non-negative integer`);
         }
     }
+    if (
+        config.utr?.obligationRuleset !== undefined &&
+        !["en", "ru", "ru-utr", "auto"].includes(config.utr.obligationRuleset)
+    ) {
+        throw new Error(`${where("utr.obligationRuleset")} must be "en", "ru", "ru-utr" or "auto"`);
+    }
     if (config.utr?.ignorePatterns !== undefined) {
         const ignore = config.utr.ignorePatterns;
         if (!Array.isArray(ignore) || ignore.some((item) => !(item instanceof RegExp))) {
