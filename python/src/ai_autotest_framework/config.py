@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .text_model import create_text_model_source
+from .text_model import create_text_model_source, normalize_pytest_marker
 
 CONFIG_NAMES = ("atf.config.py", "atf.config.json", "atf.config.toml")
 
@@ -242,6 +242,31 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
             value = runtime_cfg["graphImport"]
             if not isinstance(value, str) or not _MODULE_RE.match(value):
                 raise ValueError(f'{where("runtime.graphImport")} must be a module path')
+        if "pytestMarker" in runtime_cfg:
+            marker = runtime_cfg["pytestMarker"]
+            entries = [marker] if isinstance(marker, str) else marker
+            if not isinstance(entries, list) or not entries:
+                raise ValueError(
+                    f'{where("runtime.pytestMarker")} must be a pytest marker or an array of markers'
+                )
+            for entry in entries:
+                if not isinstance(entry, str) or normalize_pytest_marker(entry) is None:
+                    raise ValueError(
+                        f'{where("runtime.pytestMarker")}: invalid pytest marker "{entry}"; '
+                        'use a Python identifier such as "smoke" or "flow_marker"'
+                    )
+        if "tableMarkers" in runtime_cfg:
+            table_markers = runtime_cfg["tableMarkers"]
+            if not isinstance(table_markers, dict):
+                raise ValueError(f'{where("runtime.tableMarkers")} must be an object')
+            for table_id, markers in table_markers.items():
+                if not isinstance(markers, list) or any(
+                    not isinstance(marker, str) or normalize_pytest_marker(marker) is None
+                    for marker in markers
+                ):
+                    raise ValueError(
+                        f'{where(f"runtime.tableMarkers.{table_id}")} must be an array of valid pytest markers'
+                    )
         if "assertions" in runtime_cfg:
             assertions = runtime_cfg["assertions"]
             if not isinstance(assertions, dict):

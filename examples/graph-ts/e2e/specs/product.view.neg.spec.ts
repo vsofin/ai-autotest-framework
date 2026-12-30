@@ -9,6 +9,7 @@ import * as allure from "allure-js-commons";
 import { actions as tableActions0, checks as tableChecks0 } from "../pages/product.view.neg";
 import { actions as graphActions, checks as graphChecks } from "../pages/shop_graph";
 import { runCase, runChain } from "ai-autotest-framework/step";
+import { enterCase } from "ai-autotest-framework/runtime";
 import { open } from "../page";
 
 const actions = new Map([...graphActions, ...tableActions0]);
@@ -20,6 +21,7 @@ test.describe("product.view.neg", () => {
         await allure.label("feature", "Product");
         await allure.label("story", "SHOP-PRODUCT-02");
         await allure.label("tc", "product.view.neg.tc1");
+        enterCase("product.view.neg.tc1");
         const data = {
             segments: [
                 {
@@ -48,7 +50,12 @@ test.describe("product.view.neg", () => {
             ],
         };
         await open(customer.page ?? customer, "/");
-        await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: customer.page ?? customer, basePage: page, customer, step: (name, body) => allure.step(name, body) });
+        try {
+            await runCase({ steps: data.segments[0]?.steps ?? [] }, { actions: data.segments[0]?.actions ?? actions, checks: data.segments[0]?.checks ?? checks, page: customer.page ?? customer, basePage: page, customer, step: (name, body) => allure.step(name, body), attach: (name, content, options) => allure.attachment(name, content, options) });
+        } catch (error) {
+            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }
+            throw error;
+        }
     });
 
 });

@@ -429,6 +429,10 @@ export function analyzeCompleteness({
         for (const st of table.states ?? []) {
             if (st.url) modelRoutesSet.add(normalizeRoute(st.url));
         }
+        for (const screen of table.screens ?? []) modelRoutesSet.add(normalizeRoute(String(screen)));
+    }
+    for (const item of model?.tc ?? []) {
+        for (const screen of item.screens ?? []) modelRoutesSet.add(normalizeRoute(String(screen)));
     }
     // Graph nodes without tables (start, intermediate) and every node a case
     // traverses are model states too.

@@ -7,6 +7,7 @@ import allure
 
 from e2e.pages.auth_login import actions, checks
 from ai_autotest_framework.runtime import run_case
+from ai_autotest_framework.runtime import enter_case
 from e2e.page import open
 
 def test_tc1_successful_sign_in(page, guest):
@@ -17,6 +18,7 @@ def test_tc1_successful_sign_in(page, guest):
     allure.dynamic.tag("@auth.login")
     allure.dynamic.tag("@AUTH-LOGIN-01")
     allure.dynamic.tag("@smoke")
+    enter_case("auth.login.tc1")
     data = {
         'steps': [
             {

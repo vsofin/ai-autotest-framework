@@ -4,6 +4,7 @@
 // Page Object module, and the optional `step` callback lets the generated spec
 // create Allure (or Playwright) steps around every action and expectation.
 
+import { Buffer } from "node:buffer";
 import { slug } from "./keys.js";
 import { resolveData } from "./data.js";
 
@@ -11,6 +12,18 @@ export class NotImplemented extends Error {
     constructor(key: string) {
         super(`not implemented: ${key}`);
         this.name = "NotImplemented";
+    }
+}
+
+/// Raised by `ctx.skip(reason)`; the runtime cleans resources and propagates it,
+/// so the generated test wrapper can translate it into a runner skip.
+export class StepSkipped extends Error {
+    reason: string;
+
+    constructor(reason = "") {
+        super(reason);
+        this.name = "StepSkipped";
+        this.reason = reason;
     }
 }
 
@@ -73,6 +86,12 @@ export interface RunCaseContext {
     knownBug?: (build: string, bugs: unknown, options?: Record<string, unknown>) => unknown;
     /// Case/chain-wide mutable state shared across all steps and segments.
     state?: Record<string, unknown>;
+    /// Attachment callback (`ctx.attachText/Json/Bytes`); generated specs wire Allure here.
+    attach?: (
+        name: string,
+        content: string | Buffer,
+        options: { contentType: string; fileExtension?: string },
+    ) => unknown;
     [key: string]: unknown;
 }
 
@@ -184,8 +203,41 @@ async function runStep(
     await body();
 }
 
+function jsonSafe(value: unknown, ancestors: WeakSet<object>): unknown {
+    if (typeof value === "bigint") return value.toString();
+    if (value === null || typeof value !== "object") return value;
+    if (ancestors.has(value)) return "[Circular]";
+    if (Array.isArray(value)) {
+        ancestors.add(value);
+        const items = value.map((item) => jsonSafe(item, ancestors));
+        ancestors.delete(value);
+        return items;
+    }
+    ancestors.add(value);
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+        result[key] = jsonSafe(item, ancestors);
+    }
+    ancestors.delete(value);
+    return result;
+}
+
+function serializeJson(data: unknown): string {
+    try {
+        const text = JSON.stringify(jsonSafe(data, new WeakSet<object>()), null, 2);
+        if (text !== undefined) return text;
+    } catch {
+        // Diagnostics must never break a test; fall through to a plain string.
+    }
+    try {
+        return String(data);
+    } catch {
+        return "<unserializable data>";
+    }
+}
+
 function buildPageContext(context: RunCaseContext): { page: any; [key: string]: unknown } {
-    const { actions: _actions, checks: _checks, step: _step, softAssert, knownBug, ...rest } = context;
+    const { actions: _actions, checks: _checks, step: _step, softAssert, knownBug, attach, ...rest } = context;
     const state =
         rest.state && typeof rest.state === "object" && !Array.isArray(rest.state)
             ? (rest.state as Record<string, unknown>)
@@ -225,6 +277,54 @@ function buildPageContext(context: RunCaseContext): { page: any; [key: string]: 
         target: unknown,
         options: { state?: string; timeout?: number; interval?: number; msg?: string } = {},
     ) => waitFor(pageContext, target, options);
+    pageContext.skip = (reason = "") => {
+        throw new StepSkipped(String(reason));
+    };
+    const safeAttach = async (
+        name: string,
+        content: string | Buffer,
+        options: { contentType: string; fileExtension?: string },
+    ) => {
+        if (!attach) return undefined;
+        try {
+            return await attach(String(name), content, options);
+        } catch {
+            return undefined;
+        }
+    };
+    pageContext.attachText = async (
+        name: string,
+        content: unknown,
+        options: { contentType?: string; fileExtension?: string } = {},
+    ) => {
+        return safeAttach(String(name), String(content), {
+            contentType: options.contentType?.trim() || "text/plain",
+            fileExtension: options.fileExtension?.trim() || "txt",
+        });
+    };
+    pageContext.attachJson = async (
+        name: string,
+        data: unknown,
+        options: { contentType?: string; fileExtension?: string } = {},
+    ) => {
+        return safeAttach(String(name), serializeJson(data), {
+            contentType: options.contentType?.trim() || "application/json",
+            fileExtension: options.fileExtension?.trim() || "json",
+        });
+    };
+    pageContext.attachBytes = async (
+        name: string,
+        content: string | Uint8Array,
+        options: { contentType?: string; fileExtension?: string } = {},
+    ) => {
+        const payload = typeof content === "string" ? content : Buffer.from(content);
+        const contentType = options.contentType?.trim() || "application/octet-stream";
+        const fileExtension = options.fileExtension?.trim();
+        return safeAttach(String(name), payload, {
+            contentType,
+            ...(fileExtension ? { fileExtension } : {}),
+        });
+    };
     return pageContext;
 }
 
@@ -273,6 +373,7 @@ export async function runCase(data: CaseData, context: RunCaseContext): Promise<
 /// error is thrown at the end so the chain cannot look green by accident.
 export async function runChain(data: CaseChainData, context: RunCaseContext): Promise<void> {
     const failures: Array<{ name: string; error: unknown }> = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
     const resources = new ResourceTracker();
     const sharedState =
         context.state && typeof context.state === "object" && !Array.isArray(context.state)
@@ -320,7 +421,8 @@ export async function runChain(data: CaseChainData, context: RunCaseContext): Pr
             try {
                 await runStep(context.step, name, runSegment);
             } catch (error) {
-                failures.push({ name, error });
+                if (error instanceof StepSkipped) skipped.push({ name, reason: error.reason });
+                else failures.push({ name, error });
             }
         }
         if (failures.length) {
@@ -328,6 +430,10 @@ export async function runChain(data: CaseChainData, context: RunCaseContext): Pr
                 .map(({ name, error }) => `${name}: ${error instanceof Error ? error.name : "Error"}: ${String(error)}`)
                 .join("; ");
             throw new Error(`chain segment(s) failed (${failures.length}): ${details}`, { cause: failures[0].error });
+        }
+        if (skipped.length) {
+            const details = skipped.map(({ name, reason }) => `${name}: ${reason}`).join("; ");
+            throw new StepSkipped(`chain segment(s) skipped (${skipped.length}): ${details}`);
         }
     } finally {
         await resources.cleanup();

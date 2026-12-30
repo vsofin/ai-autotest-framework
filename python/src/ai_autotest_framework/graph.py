@@ -850,6 +850,10 @@ def attach_graph_model(
                 if standalone is None:
                     standalone = True
                 if case.get("links"):
+                    # A link-target case with outgoing links is an intermediate
+                    # segment: it must not start an extra chain of its own.
+                    if standalone is False and case["id"] in link_targets:
+                        continue
                     expand_case(table["id"], case["id"], case["id"], node_id, segments, 0, role, standalone)
                 elif standalone:
                     make_execution(table["id"], case["id"], segments, 0, role)
@@ -946,6 +950,8 @@ def graph_page_for_case(model: dict[str, Any] | None, case_id: str) -> dict[str,
         (item for item in (model or {}).get("tables", []) if case and item.get("id") == case.get("table")),
         None,
     )
+    if table is not None and not table.get("node") and not table.get("graph"):
+        return {"graphId": None, "pageId": None}
     graphs = (model or {}).get("graphs") or []
     fallback = (model or {}).get("graph") or {}
     graph_id = (table or {}).get("graph") or fallback.get("id") or (graphs[0].get("id") if len(graphs) == 1 else None)
@@ -976,14 +982,16 @@ def case_states(model: dict[str, Any] | None, case_id: str) -> list[dict[str, An
             continue
         for state in execution.get("states") or []:
             add(state)
+    case = next((item for item in (model or {}).get("tc", []) if item.get("id") == case_id), None)
+    table = next(
+        (item for item in (model or {}).get("tables", []) if case and item.get("id") == case.get("table")),
+        None,
+    )
     if not states:
-        case = next((item for item in (model or {}).get("tc", []) if item.get("id") == case_id), None)
-        table = next(
-            (item for item in (model or {}).get("tables", []) if case and item.get("id") == case.get("table")),
-            None,
-        )
         for state in (table or {}).get("states") or []:
             add(state)
+    for screen in [*((table or {}).get("screens") or []), *((case or {}).get("screens") or [])]:
+        add({"title": str(screen), "url": str(screen)})
     return states
 
 

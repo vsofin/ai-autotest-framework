@@ -8,6 +8,7 @@ import allure
 from e2e.pages.users_list import actions as table_actions_0, checks as table_checks_0
 from e2e.pages.admin_graph import actions as graph_actions, checks as graph_checks
 from ai_autotest_framework.runtime import run_case, run_chain
+from ai_autotest_framework.runtime import enter_case
 from e2e.page import open
 
 actions = {**graph_actions, **table_actions_0}
@@ -22,6 +23,7 @@ def test_users_list_tc1_search_the_users_by_email(page, admin):
     allure.dynamic.tag("@users.list")
     allure.dynamic.tag("@ADMIN-USERS-01")
     allure.dynamic.tag("@smoke")
+    enter_case("users.list.tc1")
     data = {
         'segments': [
             {

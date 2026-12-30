@@ -8,6 +8,7 @@ import allure
 from e2e.pages.search_query import actions as table_actions_0, checks as table_checks_0
 from e2e.pages.guest_graph import actions as graph_actions, checks as graph_checks
 from ai_autotest_framework.runtime import run_case, run_chain
+from ai_autotest_framework.runtime import enter_case
 from e2e.page import open
 
 actions = {**graph_actions, **table_actions_0}
@@ -22,6 +23,7 @@ def test_search_query_tc1_search_by_a_product_name_for_guest(page, guest, custom
     allure.dynamic.tag("@search.query")
     allure.dynamic.tag("@SHOP-SEARCH-01")
     allure.dynamic.tag("@smoke")
+    enter_case("search.query.tc1 [guest]")
     data = {
         'segments': [
             {
@@ -66,6 +68,7 @@ def test_search_query_tc1_search_by_a_product_name_for_customer(page, guest, cus
     allure.dynamic.tag("@search.query")
     allure.dynamic.tag("@SHOP-SEARCH-01")
     allure.dynamic.tag("@smoke")
+    enter_case("search.query.tc1 [customer]")
     data = {
         'segments': [
             {

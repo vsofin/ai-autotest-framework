@@ -15,6 +15,7 @@ the AST analyzer, or the CLI. Import it from Page Objects and generated specs as
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import warnings
@@ -26,7 +27,7 @@ try:
 except ImportError:  # pragma: no cover - Allure is an optional runtime dependency
     _allure = None
 
-from .data import GENERATORS, Data, StateRef, create_data
+from .data import GENERATORS, Data, StateRef, case_token, create_data, enter_case
 from .keys import key_of, slug, transliterate
 from .text import diff_line, normalize_eol, same_generated_text, same_text
 
@@ -83,6 +84,54 @@ class ResourceTracker:
                 callback()
             except Exception as error:  # noqa: BLE001 - cleanup must not hide the test failure
                 warnings.warn(f"ATF cleanup callback failed: {error!r}", RuntimeWarning, stacklevel=2)
+
+
+class StepSkipped(Exception):
+    """Raised by ``ctx.skip(reason)``; the runtime converts it to a test skip."""
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _raise_skip(reason: str) -> None:
+    """Skip the current pytest test (or unittest.SkipTest outside pytest)."""
+    try:
+        import pytest
+    except ImportError:  # pragma: no cover - pytest is optional in light runtime users
+        import unittest
+
+        raise unittest.SkipTest(reason) from None
+    pytest.skip(reason)
+
+
+_ATTACHMENT_TYPES = {
+    "application/json": "JSON",
+    "text/json": "JSON",
+    "image/png": "PNG",
+    "image/jpeg": "JPG",
+    "text/csv": "CSV",
+    "text/html": "HTML",
+    "application/xml": "XML",
+    "text/xml": "XML",
+}
+
+
+def _attach(name: str, body: Any, attachment_type: str | None = None, extension: str | None = None) -> Any:
+    if _allure is None:
+        return None
+    try:
+        options: dict[str, Any] = {"name": str(name)}
+        if attachment_type:
+            enum = getattr(_allure, "attachment_type", None)
+            value = getattr(enum, attachment_type, None) if enum is not None else None
+            if value is not None:
+                options["attachment_type"] = value
+        if extension:
+            options["extension"] = extension
+        return _allure.attach(body, **options)
+    except Exception:  # noqa: BLE001 - attachments must never break a test
+        return None
 
 
 def assertion(func: Callable[..., Any] | None = None) -> Any:
@@ -216,6 +265,52 @@ class PageContext:
     ) -> Any:
         """Wait for a callable, CSS selector or Playwright locator."""
         return wait_for(self, target, state=state, timeout=timeout, interval=interval, msg=msg)
+
+    def skip(self, reason: str = "") -> None:
+        """Skip the current test; cleanup callbacks still run."""
+        raise StepSkipped(str(reason))
+
+    def attach_text(self, name: str, content: Any) -> Any:
+        """Attach a text block to the current Allure step."""
+        return _attach(name, str(content), "TEXT", "txt")
+
+    def attach_json(self, name: str, data: Any) -> Any:
+        """Attach a JSON document to the current Allure step."""
+        try:
+            body = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+        except Exception:  # noqa: BLE001 - diagnostics must never break a test
+            try:
+                body = repr(data)
+            except Exception:  # noqa: BLE001
+                body = "<unserializable data>"
+        return _attach(name, body, "JSON", "json")
+
+    def attach_bytes(
+        self,
+        name: str,
+        content: bytes | bytearray | str,
+        *,
+        mime_type: str | None = None,
+        extension: str | None = None,
+    ) -> Any:
+        """Attach binary content to the current Allure step."""
+        body = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        attachment_type = _ATTACHMENT_TYPES.get(str(mime_type or "").lower())
+        if extension is None and mime_type:
+            extension = {
+                "application/json": "json",
+                "text/json": "json",
+                "text/plain": "txt",
+                "text/csv": "csv",
+                "image/png": "png",
+                "image/jpeg": "jpg",
+                "text/html": "html",
+                "application/xml": "xml",
+                "text/xml": "xml",
+            }.get(str(mime_type).lower(), "bin")
+        if mime_type is None and attachment_type is None:
+            attachment_type = "TEXT"
+        return _attach(name, body, attachment_type, extension)
 
     def soft_assert(self, cond: Any, *, bugs: Any = None, msg: str = "") -> None:
         """Project-configured known-bug aware assertion."""
@@ -393,6 +488,7 @@ def run_case(
     def case_step(title: str):
         return _allure.step(title) if _allure is not None else nullcontext()
 
+    skip_reason: str | None = None
     try:
         for step in data.get("steps", []):
             key = step.get("id") or slug(step.get("text", ""))
@@ -410,10 +506,12 @@ def run_case(
                     raise NotImplementedStep(f"not implemented: {check_key}")
                 with case_step(expectation.get("text") or check_key):
                     check(context, resolve_data(expectation.get("data"), context.state))
+    except StepSkipped as error:
+        skip_reason = error.reason
     finally:
         resources.cleanup()
-
-
+    if skip_reason is not None:
+        _raise_skip(skip_reason)
 
 
 def run_chain(
@@ -437,6 +535,7 @@ def run_chain(
         state = {}
     context = PageContext(page=page, _resources=resources, **{**context_values, "state": state})
     failures: list[tuple[str, BaseException]] = []
+    skipped: list[tuple[str, str]] = []
 
     def case_step(title: str):
         return _allure.step(title) if _allure is not None else nullcontext()
@@ -471,26 +570,35 @@ def run_chain(
                 with case_step(expectation.get("text") or check_key):
                     check(segment_context, resolve_data(expectation.get("data"), segment_context.state))
 
+    def run_segment(segment: dict[str, Any], name: str, raise_on_failure: bool) -> None:
+        try:
+            execute_segment(segment)
+        except StepSkipped as error:
+            skipped.append((name, error.reason))
+        except Exception as error:  # noqa: BLE001 - keep the chain going
+            failures.append((name, error))
+            if raise_on_failure:
+                raise
+
+    skip_reason: str | None = None
     try:
         for segment in data.get("segments", []):
             name = segment.get("name") or "segment"
             if subtests is not None:
                 with subtests.test(msg=name):
-                    try:
-                        execute_segment(segment)
-                    except Exception as error:  # noqa: BLE001 - keep the chain going
-                        failures.append((name, error))
-                        raise
+                    run_segment(segment, name, True)
             else:
-                try:
-                    execute_segment(segment)
-                except Exception as error:  # noqa: BLE001 - isolate linked branches
-                    failures.append((name, error))
+                run_segment(segment, name, False)
         if failures:
             details = "; ".join(f"{name}: {type(error).__name__}: {error}" for name, error in failures)
             raise AssertionError(f"chain segment(s) failed ({len(failures)}): {details}") from failures[0][1]
+        if skipped:
+            details = "; ".join(f"{name}: {reason}" for name, reason in skipped)
+            skip_reason = f"chain segment(s) skipped ({len(skipped)}): {details}"
     finally:
         resources.cleanup()
+    if skip_reason is not None:
+        _raise_skip(skip_reason)
 
 
 from .nested import NestedTable, click_js, compact_text, norm_text, pick_option  # noqa: E402  (re-exported runtime helpers)
@@ -509,10 +617,13 @@ __all__ = [
     "PageRegistry",
     "ResourceTracker",
     "StateRef",
+    "StepSkipped",
     "assertion",
+    "case_token",
     "create_data",
     "define_page",
     "diff_line",
+    "enter_case",
     "graph_expect_page",
     "graph_open_menu",
     "graph_open_page",

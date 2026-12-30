@@ -8,16 +8,48 @@ and a call as an expression, so the value is produced at test run time.
 from __future__ import annotations
 
 import calendar
+import contextvars
 import os
 import secrets
 import string
 import uuid as _uuid
 
-GENERATORS = {"text", "digits", "email", "int", "oneOf", "date", "env", "uuid", "unique", "ref"}
+GENERATORS = {
+    "text",
+    "digits",
+    "email",
+    "int",
+    "oneOf",
+    "date",
+    "env",
+    "uuid",
+    "unique",
+    "ref",
+    "case_token",
+    "caseToken",
+}
 
 _LETTERS = string.ascii_lowercase
 _DIGITS = string.digits
 _serial = 0
+_case_scope: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "atf_case_scope", default=None
+)
+
+
+def enter_case(case_id: str) -> None:
+    """Start a new case scope: :func:`case_token` returns one token for it."""
+    _case_scope.set((str(case_id), secrets.token_hex(4)))
+
+
+def case_token(prefix: str = "e2e") -> str:
+    """Per-case stable token shared by every generator instance in the context."""
+    current = _case_scope.get()
+    if current is None:
+        current = ("__default__", secrets.token_hex(4))
+        _case_scope.set(current)
+    base = str(prefix).strip() or "e2e"
+    return f"{base}-{current[1]}"
 
 
 class StateRef:
@@ -101,6 +133,17 @@ class DataGenerators:
         """Unique resource name with a prefix: ``default/hm-<hex>``."""
         base = str(prefix).strip() or "e2e"
         return f"{base}-{secrets.token_hex(4)}"
+
+    def enter_case(self, case_id: str) -> None:
+        """Start a new case scope: ``case_token`` returns one token for it."""
+        enter_case(case_id)
+
+    def case_token(self, prefix: str = "e2e") -> str:
+        """Per-case stable token: same suffix in every step and check of the case."""
+        return case_token(prefix)
+
+    # camelCase alias for parity with the model syntax
+    caseToken = case_token
 
     def ref(self, key: str) -> StateRef:
         """Reference a value stored in ctx.state by another step or segment."""

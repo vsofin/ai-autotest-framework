@@ -8,6 +8,7 @@ import * as allure from "allure-js-commons";
 
 import { actions, checks } from "../pages/auth.login";
 import { runCase } from "../step";
+import { enterCase } from "ai-autotest-framework/runtime";
 import { open } from "../page";
 
 test.describe("auth.login", () => {
@@ -16,6 +17,7 @@ test.describe("auth.login", () => {
         await allure.label("feature", "Sign-in");
         await allure.label("story", "AUTH-LOGIN-01");
         await allure.label("tc", "auth.login.tc1");
+        enterCase("auth.login.tc1");
         const data = {
             steps: [
                 {
@@ -50,7 +52,12 @@ test.describe("auth.login", () => {
         for (const url of ["/login","/dashboard"]) {
             await open(guest.page ?? guest, url);
         }
-        await runCase(data, { actions, checks, page: guest.page ?? guest, basePage: page, guest, step: (name, body) => allure.step(name, body) });
+        try {
+            await runCase(data, { actions, checks, page: guest.page ?? guest, basePage: page, guest, step: (name, body) => allure.step(name, body), attach: (name, content, options) => allure.attachment(name, content, options) });
+        } catch (error) {
+            if (error instanceof Error && error.name === "StepSkipped") { test.skip(true, (error as { reason?: string }).reason ?? error.message); return; }
+            throw error;
+        }
     });
 
 });

@@ -26,7 +26,7 @@ from .page_ast import (
     read_page_module_text,
 )
 from .text import same_generated_text, same_text
-from .text_model import contains_data_call, is_data_call
+from .text_model import contains_data_call, is_data_call, normalize_pytest_marker
 
 SPEC_HEADER = (
     "# GENERATED from the test model. Do not edit: edit the model\n"
@@ -137,6 +137,35 @@ def _add_unique_fixtures(fixtures: list[str], extra: list[str]) -> None:
             fixtures.append(fixture)
 
 
+def _name_list(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+def _runtime_table_names(runtime: dict[str, Any], key: str, table_id: str | None) -> list[str]:
+    if not table_id:
+        return []
+    mapping = runtime.get(key) or {}
+    if not isinstance(mapping, dict):
+        return []
+    return _name_list(mapping.get(table_id))
+
+
+def _marker_decorators(markers: list[str]) -> list[str]:
+    return [f"@pytest.mark.{name}" for name in markers]
+
+
+def _pytest_marker_name(raw: Any, source: str) -> str:
+    name = normalize_pytest_marker(str(raw))
+    if name is None:
+        raise ValueError(
+            f'atf: invalid pytest marker "{raw}" in {source}; '
+            'use a Python identifier such as "smoke" or "flow_marker"'
+        )
+    return name
+
+
 def _append_unique_kwargs(keyword_args: list[tuple[str, str]], extra: list[tuple[str, str]]) -> None:
     existing = {name for name, _ in keyword_args}
     for name, value in extra:
@@ -181,20 +210,35 @@ def render_spec(
     marker_names: list[str] = []
     configured_marker = runtime.get("pytestMarker")
     if isinstance(configured_marker, (list, tuple)):
-        marker_names.extend(str(item) for item in configured_marker)
+        marker_names.extend(_pytest_marker_name(item, "runtime.pytestMarker") for item in configured_marker)
     elif configured_marker:
-        marker_names.append(str(configured_marker))
-    table_markers = (runtime.get("tableMarkers") or {}).get(table["id"]) or []
-    marker_names.extend(str(item) for item in table_markers)
+        marker_names.append(_pytest_marker_name(configured_marker, "runtime.pytestMarker"))
+    table_markers = [
+        _pytest_marker_name(item, f'runtime.tableMarkers["{table["id"]}"]')
+        for item in _runtime_table_names(runtime, "tableMarkers", table["id"])
+    ]
+    model_table_markers = [
+        _pytest_marker_name(item, f'table "{table["id"]}" markers') for item in _name_list(table.get("markers"))
+    ]
+    marker_names.extend([*table_markers, *model_table_markers])
     marker_names = list(dict.fromkeys(marker_names))
+    case_markers_by_id = {
+        str(item.get("id", "")): [
+            _pytest_marker_name(marker, f'case "{item.get("id", "?")}" markers')
+            for marker in _name_list(item.get("markers"))
+        ]
+        for item in cases
+    }
+    all_case_markers = [*marker_names, *[m for names in case_markers_by_id.values() for m in names]]
     lines.extend(
         [
             "",
             "import allure",
-            *(["import pytest"] if marker_names else []),
+            *(["import pytest"] if all_case_markers else []),
             "",
             f"from {_module_import(config, _table_page_id(table, tables_by_id))} import actions, checks",
             f"from {runtime.get('stepImport', 'ai_autotest_framework.runtime')} import run_case",
+            "from ai_autotest_framework.runtime import enter_case",
         ]
     )
     if line_open:
@@ -216,7 +260,11 @@ def render_spec(
         primary = str(role_cfg.get("fixture", "guest"))
         page_fixture = str(role_cfg.get("pageFixture") or page_fixture_default)
         role_fixtures = [str(item) for item in (role_cfg.get("fixtures") or [])]
-        table_fixtures = [str(item) for item in ((runtime.get("tableFixtures") or {}).get(table["id"]) or [])]
+        table_fixtures = [
+            *_runtime_table_names(runtime, "tableFixtures", table["id"]),
+            *_name_list(table.get("fixtures")),
+            *_name_list(item.get("fixtures")),
+        ]
         fixtures: list[str] = []
         for fixture in [
             *(runtime.get("baseFixtures") or []),
@@ -230,6 +278,10 @@ def render_spec(
         if page_fixture and page_fixture not in fixtures:
             fixtures.insert(0, page_fixture)
 
+        extra_markers = [
+            name for name in case_markers_by_id.get(str(item.get("id", "")), []) if name not in marker_names
+        ]
+        lines.extend(_marker_decorators(extra_markers))
         lines.append(f"def {_test_name(item)}({', '.join(fixtures)}):")
         for epic in item.get("epics") or []:
             lines.append(f"    allure.dynamic.label('epic', {_escape(epic)})")
@@ -245,6 +297,7 @@ def render_spec(
         ]:
             lines.append(f"    allure.dynamic.tag({_escape(tag)})")
 
+        lines.append(f"    enter_case({_escape(item['id'])})")
         lines.append("    data = {")
         lines.append("        'steps': [")
         for step in item.get("steps", []):
@@ -628,16 +681,67 @@ def render_graph_spec(
     marker_names: list[str] = []
     configured_marker = runtime.get("pytestMarker")
     if isinstance(configured_marker, (list, tuple)):
-        marker_names.extend(str(item) for item in configured_marker)
+        marker_names.extend(_pytest_marker_name(item, "runtime.pytestMarker") for item in configured_marker)
     elif configured_marker:
-        marker_names.append(str(configured_marker))
-    table_markers = (runtime.get("tableMarkers") or {}).get(table["id"]) or []
-    marker_names.extend(str(item) for item in table_markers)
+        marker_names.append(_pytest_marker_name(configured_marker, "runtime.pytestMarker"))
+    table_markers = [
+        _pytest_marker_name(item, f'runtime.tableMarkers["{table["id"]}"]')
+        for item in _runtime_table_names(runtime, "tableMarkers", table["id"])
+    ]
+    model_table_markers = [
+        _pytest_marker_name(item, f'table "{table["id"]}" markers') for item in _name_list(table.get("markers"))
+    ]
+    marker_names.extend([*table_markers, *model_table_markers])
     marker_names = list(dict.fromkeys(marker_names))
+
+    def segment_cases(execution: dict[str, Any]) -> list[dict[str, Any]]:
+        return [case_by_id.get(segment.get("caseId"), {}) for segment in execution.get("segments", [])]
+
+    def execution_table_ids(execution: dict[str, Any]) -> list[str]:
+        ids: list[str] = []
+        for case in segment_cases(execution):
+            table_id = case.get("table")
+            if table_id and table_id not in ids:
+                ids.append(table_id)
+        if table["id"] not in ids:
+            ids.insert(0, table["id"])
+        return ids
+
+    def execution_markers(execution: dict[str, Any]) -> list[str]:
+        names: list[str] = []
+        for table_id in execution_table_ids(execution):
+            names.extend(
+                _pytest_marker_name(item, f'runtime.tableMarkers["{table_id}"]')
+                for item in _runtime_table_names(runtime, "tableMarkers", table_id)
+            )
+            names.extend(
+                _pytest_marker_name(item, f'table "{table_id}" markers')
+                for item in _name_list((tables_map.get(table_id) or {}).get("markers"))
+            )
+        for case in segment_cases(execution):
+            names.extend(
+                _pytest_marker_name(item, f'case "{case.get("id", "?")}" markers')
+                for item in _name_list(case.get("markers"))
+            )
+        return list(dict.fromkeys(names))
+
+    def execution_fixtures(execution: dict[str, Any]) -> list[str]:
+        names: list[str] = []
+        for table_id in execution_table_ids(execution):
+            names.extend(_runtime_table_names(runtime, "tableFixtures", table_id))
+            names.extend(_name_list((tables_map.get(table_id) or {}).get("fixtures")))
+        for case in segment_cases(execution):
+            names.extend(_name_list(case.get("fixtures")))
+        return list(dict.fromkeys(names))
+
+    extra_markers_by_execution = [
+        [name for name in execution_markers(execution) if name not in marker_names] for execution in executions
+    ]
+    has_any_markers = bool(marker_names) or any(extra_markers_by_execution)
     imports = [
         "",
         "import allure",
-        *(["import pytest"] if marker_names else []),
+        *(["import pytest"] if has_any_markers else []),
         "",
     ]
     for idx, page_id in enumerate(page_ids):
@@ -646,6 +750,7 @@ def render_graph_spec(
         )
     imports.append(f"from {graph_module} import actions as graph_actions, checks as graph_checks")
     imports.append(f"from {runtime.get('stepImport', 'ai_autotest_framework.runtime')} import run_case, run_chain")
+    imports.append("from ai_autotest_framework.runtime import enter_case")
     lines.extend(imports)
     runtime_imports, runtime_fixtures, runtime_kwargs = _runtime_context_injection(config)
     if line_open:
@@ -665,7 +770,7 @@ def render_graph_spec(
     lines.append("")
 
     start_url = graph.get("startUrl") or ""
-    for execution in executions:
+    for execution_index, execution in enumerate(executions):
         roles = execution.get("roles") or table.get("roles") or []
         execution_role = execution.get("role") or (roles[0] if roles else "")
         role_cfg = _resolve_role_config([execution_role] if execution_role else roles, config)
@@ -680,7 +785,7 @@ def render_graph_spec(
             str(_resolve_role_config([role], config).get("pageFixture") or page_fixture_default)
             for role in roles
         ]
-        table_fixtures = [str(item) for item in ((runtime.get("tableFixtures") or {}).get(table["id"]) or [])]
+        table_fixtures = execution_fixtures(execution)
         fixtures: list[str] = []
         for fixture in [
             *(runtime.get("baseFixtures") or []),
@@ -698,6 +803,8 @@ def render_graph_spec(
         segments = execution.get("segments", [])
         if len(segments) > 1 and "subtests" not in fixtures:
             fixtures.append("subtests")
+        extra_markers = extra_markers_by_execution[execution_index]
+        lines.extend(_marker_decorators(extra_markers))
         lines.append(f"def {execution['name']}({', '.join(fixtures)}):")
         for epic in execution.get("epics") or []:
             lines.append(f"    allure.dynamic.label('epic', {_escape(epic)})")
@@ -708,6 +815,7 @@ def render_graph_spec(
         lines.append(f"    allure.dynamic.label('tc', {_escape(execution['id'])})")
         for tag in [f"@{table['id']}", *[f"@{req}" for req in execution.get("reqs", [])], *[f"@{tag}" for tag in execution.get("tags", [])]]:
             lines.append(f"    allure.dynamic.tag({_escape(tag)})")
+        lines.append(f"    enter_case({_escape(execution['id'])})")
         lines.append("    data = {")
         lines.append("        'segments': [")
         for segment in segments:

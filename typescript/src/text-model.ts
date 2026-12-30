@@ -48,7 +48,7 @@ import type {
 
 const STEPS_MAX = 25;
 const TABLE_ID_RE = /^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$/;
-const DATA_CALL_RE = /^Data\.([a-z][a-z0-9_]*)\(\s*[^()]*\)$/;
+const DATA_CALL_RE = /^Data\.([A-Za-z][A-Za-z0-9_]*)\(\s*[^()]*\)$/;
 const EXPLICIT_ID_RE = /\s+#([a-z][a-z0-9_-]*)$/;
 const TRAILING_REQS_RE = /\s+\[([^\]]+)\]$/;
 
@@ -201,6 +201,9 @@ export function parseTextModelFile(
     let tableStandalone: boolean | null = null;
     let roles: string[] = [];
     let tableTags: string[] = [];
+    let tableScreens: string[] = [];
+    let tableFixtures: string[] = [];
+    let tableMarkers: string[] = [];
     let states: ModelState[] = [];
     let sheetName = "";
 
@@ -214,6 +217,9 @@ export function parseTextModelFile(
         roles: string[] | null;
         pathStates: ModelState[] | null;
         standalone: boolean | null;
+        screens: string[] | null;
+        fixtures: string[] | null;
+        markers: string[] | null;
         links: ModelLink[];
         steps: Array<{
             text: string;
@@ -287,6 +293,9 @@ export function parseTextModelFile(
                 roles: null,
                 pathStates: null,
                 standalone: null,
+                screens: null,
+                fixtures: null,
+                markers: null,
                 links: [],
                 steps: [],
             };
@@ -303,8 +312,20 @@ export function parseTextModelFile(
                 const val = meta[2].trim();
                 if (key === "title") tableTitle = val;
                 else if (key === "sheet") sheetName = val;
-                else if (key === "node") nodeId = val;
-                else if (key === "kind" || key === "table-kind" || key === "table_kind") tableKind = val.trim().toLowerCase();
+                else if (key === "node") {
+                    nodeId = ["none", "null", "-", "false"].includes(val.trim().toLowerCase()) ? "" : val.trim();
+                }
+                else if (key === "kind" || key === "table-kind" || key === "table_kind") {
+                    const kindValue = val.trim().toLowerCase();
+                    tableKind = kindValue === "none" ? "" : kindValue;
+                }
+                else if (key === "screens" || key === "fixtures" || key === "markers") {
+                    const parsed = [...new Set(val.split(",").map((item) => item.trim()).filter(Boolean))];
+                    if (!parsed.length) problems.push(`${where}: table ${key} is empty`);
+                    else if (key === "screens") tableScreens = parsed;
+                    else if (key === "fixtures") tableFixtures = parsed;
+                    else tableMarkers = parsed;
+                }
                 else if (key === "route") tableRoute = val.trim();
                 else if (key === "graph" || key === "graph-id" || key === "graph_id") tableGraph = val.trim();
                 else if (key === "page-object" || key === "page_object" || key === "pageobject") {
@@ -361,7 +382,7 @@ export function parseTextModelFile(
         }
 
         // Case-level overrides: `role:`, `tags:`, `path:`.
-        const caseMeta = /^(roles?|tags|path|standalone|link-only|link_only):\s*(.*)$/i.exec(trimmed);
+        const caseMeta = /^(roles?|tags|path|standalone|link-only|link_only|screens|fixtures|markers):\s*(.*)$/i.exec(trimmed);
         if (caseMeta) {
             const key = caseMeta[1].toLowerCase();
             const value = caseMeta[2].trim();
@@ -387,6 +408,10 @@ export function parseTextModelFile(
                     .map((t) => t.trim().toLowerCase())
                     .filter(Boolean);
                 currentCase.tags = [...new Set([...currentCase.tags, ...parsed])];
+            } else if (key === "screens" || key === "fixtures" || key === "markers") {
+                const parsed = [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))];
+                if (!parsed.length) problems.push(`${where}: case ${key} is empty`);
+                else currentCase[key as "screens" | "fixtures" | "markers"] = parsed;
             } else {
                 const parsed = parseStatesLine(value);
                 if (!parsed.length) problems.push(`${where}: case path is empty`);
@@ -548,6 +573,9 @@ export function parseTextModelFile(
         ...(tableGraph ? { graphDeclared: tableGraph } : {}),
         ...(tablePageObject ? { pageObject: tablePageObject } : {}),
         ...(tableStandalone !== null ? { standalone: tableStandalone } : {}),
+        ...(tableScreens.length ? { screens: tableScreens } : {}),
+        ...(tableFixtures.length ? { fixtures: tableFixtures } : {}),
+        ...(tableMarkers.length ? { markers: tableMarkers } : {}),
         sheet,
         epic: tableMeta.epics.length === 1 ? tableMeta.epics[0] : null,
         feature: tableMeta.features.length === 1 ? tableMeta.features[0] : null,
@@ -601,6 +629,9 @@ export function parseTextModelFile(
             steps,
             ...(rawCase.route ? { route: rawCase.route } : {}),
             ...(rawCase.standalone !== null ? { standalone: rawCase.standalone } : {}),
+            ...(rawCase.screens ? { screens: rawCase.screens } : {}),
+            ...(rawCase.fixtures ? { fixtures: rawCase.fixtures } : {}),
+            ...(rawCase.markers ? { markers: rawCase.markers } : {}),
             ...(rawCase.pathStates
                 ? { path: rawCase.pathStates.map((state) => state.title), states: rawCase.pathStates }
                 : { path: tablePath }),

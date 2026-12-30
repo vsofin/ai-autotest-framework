@@ -182,7 +182,7 @@ try:
 
     __version__ = _metadata_version("ai-autotest-framework")
 except Exception:  # source checkout without installed metadata
-    __version__ = "0.8.0"
+    __version__ = "0.9.0"
 
 __all__ = [
     "NestedTable",

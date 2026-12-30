@@ -8,6 +8,7 @@ import allure
 from e2e.pages.home_landing import actions as table_actions_0, checks as table_checks_0
 from e2e.pages.guest_graph import actions as graph_actions, checks as graph_checks
 from ai_autotest_framework.runtime import run_case, run_chain
+from ai_autotest_framework.runtime import enter_case
 from e2e.page import open
 
 actions = {**graph_actions, **table_actions_0}
@@ -22,6 +23,7 @@ def test_home_landing_tc1_the_home_page_shows_the_sign_in_link(page, guest):
     allure.dynamic.tag("@home.landing")
     allure.dynamic.tag("@SHOP-HOME-01")
     allure.dynamic.tag("@smoke")
+    enter_case("home.landing.tc1")
     data = {
         'segments': [
             {

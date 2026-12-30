@@ -10,9 +10,10 @@
 // Generators are fast and offline; data from one run does not collide.
 
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 /// Generator names known to the Test Data model.
-export const GENERATORS = new Set(["text", "digits", "email", "int", "oneOf", "date", "env", "uuid", "unique", "ref"]);
+export const GENERATORS = new Set(["text", "digits", "email", "int", "oneOf", "date", "env", "uuid", "unique", "ref", "caseToken", "case_token"]);
 
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const DIGITS = "0123456789";
@@ -63,6 +64,30 @@ export interface DataOptions {
 /// Serial of the issued value, shared across all `createData()` instances in a
 /// process so addresses generated in the same worker never collide.
 let serial = 0;
+interface CaseScope {
+    id: string;
+    token: string;
+}
+
+/// Current case scope for `caseToken`: one token per generated test invocation,
+/// isolated between concurrent async tests and shared by all generator instances.
+const caseScope = new AsyncLocalStorage<CaseScope>();
+
+/// Start a new case scope in the current async context.
+export function enterCase(caseId: string): void {
+    caseScope.enterWith({ id: String(caseId), token: randomBytes(4).toString("hex") });
+}
+
+/// Per-case stable token: same suffix in every step and check of the case.
+export function caseToken(prefix = "e2e"): string {
+    let scope = caseScope.getStore();
+    if (!scope) {
+        scope = { id: "__default__", token: randomBytes(4).toString("hex") };
+        caseScope.enterWith(scope);
+    }
+    const base = String(prefix).trim() || "e2e";
+    return `${base}-${scope.token}`;
+}
 
 /// Random string of the given length from `alphabet`.
 function pick(alphabet: string, length: number) {
@@ -143,6 +168,21 @@ export function createData(options?: DataOptions) {
         unique(prefix = "e2e") {
             const base = String(prefix).trim() || "e2e";
             return `${base}-${randomBytes(4).toString("hex")}`;
+        },
+
+        /// Start a new case scope: `caseToken` returns one token for it.
+        enterCase(caseId: string) {
+            enterCase(caseId);
+        },
+
+        /// Per-case stable token: same suffix in every step and check of the case.
+        caseToken(prefix = "e2e") {
+            return caseToken(prefix);
+        },
+
+        /// snake_case alias for parity with the Python port.
+        case_token(prefix = "e2e") {
+            return caseToken(prefix);
         },
 
         /// Reference a value stored in ctx.state by another step or segment.
