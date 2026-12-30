@@ -14,7 +14,7 @@ from .config import model_options
 from .graph import case_states, graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import load_model_source, read_page_text
-from .page_ast import analyze_page_object, extract_used_test_ids
+from .page_ast import analyze_page_object, extract_used_test_ids, load_assertion_helpers, page_object_id
 from .requirements import (
     check_retired_codes,
     epic_of,
@@ -171,12 +171,19 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
     if verify_code:
         problems.extend(verify_generated_files(model, config))
 
+    assertion_helpers = load_assertion_helpers(paths.get("pageHelperDirs") or [])
+    tables_by_id = {table["id"]: table for table in model.get("tables", [])}
     pages: dict[str, dict[str, Any]] = {}
     for table in model.get("tables", []):
-        pages[table["id"]] = analyze_page_object(read_page_text(paths["pagesDir"], table["id"]))
+        page_id = page_object_id(table["id"], tables_by_id)
+        if page_id not in pages:
+            pages[page_id] = analyze_page_object(
+                read_page_text(paths["pagesDir"], page_id), assertion_helpers
+            )
+        pages[table["id"]] = pages[page_id]
     for graph in model_graphs(model):
         graph_stem = graph_page_id(graph)
-        pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem))
+        pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem), assertion_helpers)
     route_keys = route_keys_by_case(model)
     graphs = model.get("graphs") or []
     fallback_graph_id = (model.get("graph") or {}).get("id") or (
@@ -187,7 +194,6 @@ def run_core_check(config: dict[str, Any], *, verify_code: bool = True) -> dict[
     for tc in model.get("tc", []):
         for code in tc.get("reqs", []):
             cases_by_req.setdefault(code, []).append(tc)
-    tables_by_id = {table["id"]: table for table in model.get("tables", [])}
     role_rules = config.get("roleRules") or {}
     all_keyword = str(role_rules.get("allKeyword", "all")).lower()
     non_ui_roles = {str(role).lower() for role in role_rules.get("nonUiRoles", [])}

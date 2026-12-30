@@ -11,6 +11,7 @@ export { normalizeEol, sameText, diffLine } from "./text.js";
 export {
     NotImplemented,
     ResourceTracker,
+    assertion,
     graphExpectPage,
     graphOpenMenu,
     graphOpenPage,

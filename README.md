@@ -282,7 +282,7 @@ npx atf code-lint --json
 - `weak-literal-check` — a `check` whose assertions only look for a literal label (`"x" in value`, `value.includes("x")`, `toContainText("x")`) instead of the actual field or state value.
 - `unreadable-file` — a Page Object the linter cannot read or parse.
 
-Exit code 1 when there is at least one finding. `lint.code.allow` in the project config suppresses entries by path relative to `pagesDir`, optionally per function:
+Exit code 1 when there is at least one finding. `paths.pageHelperDirs` adds reusable helper directories to the scan; they are also scanned for `@assertion` helpers. `lint.code.allow` in the project config suppresses entries by path relative to `pagesDir` or to a helper directory, optionally per function:
 
 ```js
 lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
@@ -294,10 +294,15 @@ Generated specs pass the project fixtures into the Page Object context:
 
 - `runtime.buildFixture` / `runtime.apiFixture` provide `ctx.build` / `ctx.api`.
 - `runtime.assertions` injects `ctx.softAssert(cond, options)` and `ctx.knownBug(bugs, options)`. Without a provider `softAssert` behaves like `assert` and `knownBug` swallows nothing; with a provider `build` is required.
-- `ctx.waitUntil(predicate, { timeout, interval, msg })` polls until the predicate is truthy; `ctx.trackCleanup(callback)` (or `trackCleanup(ctx, callback)`) registers teardown that runs LIFO after `runCase` / `runChain`, even when a step fails.
+- `ctx.waitUntil(predicate, { timeout, interval, msg })` polls until the predicate is truthy; `ctx.waitFor(target, { state, timeout })` waits for a CSS selector, a Playwright locator or a predicate; `ctx.trackCleanup(callback)` (or `trackCleanup(ctx, callback)`) registers teardown that runs LIFO after `runCase` / `runChain`, even when a step fails.
+- `ctx.state` is a shared dictionary for the whole case/chain (`ctx.setState(key, value)` / `ctx.getState(key, fallback)`); all chain segments see the same object.
 - Step data after `|` may be a JSON object or array (`| {"timeout": 10}`); a token that starts with `{` or `[` must be valid JSON.
 
-`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, or `false` to disable) generates `open-menu-*`, `open-page-*` and `page-*-opened` functions from the node `url` / `menu` metadata; the helpers come from `runtime.graphImport` (default: the package runtime entry). The generated graph Page Object carries an `atf-generated-sha256` fingerprint: `generate` rewrites it while it is untouched, keeps a hand-edited file, and `verify` reports the drift.
+`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, `readySelectors`, `readyTimeout`, or `false` to disable) generates `open-menu-*`, `open-page-*` and `page-*-opened` functions from the node `url` / `menu` / `ready` metadata; the helpers come from `runtime.graphImport` (default: the package runtime entry). A node may declare `ready: <selector>` (or `readySelectors` in config); the generated navigation waits for that selector after opening the page. The generated graph Page Object carries an `atf-generated-sha256` fingerprint: `generate` rewrites it while it is untouched, keeps a hand-edited file, and `verify` reports the drift.
+
+Page Objects share one module per table by default; `page-object: <table-id>` in a table header makes several model tables reuse the same Page Object file (for example when one UI page has two datagrids). Reusable helper functions/methods may be marked with `@assertion` (TypeScript) or `@assertion` from `ai_autotest_framework.runtime` (Python) so calls to them count as real checks in another module; `paths.pageHelperDirs` tells the analyzer where to find them. A Page Object with dynamically registered keys may declare `PAGE_ACTIONS` / `PAGE_CHECKS` (arrays or object keys) to suppress generated stubs and drift for those keys.
+
+UTR obligation extraction ignores inline code and quoted literals (`disabled`, `hidden` in UI labels do not create obligations) and accepts `utr.ignorePatterns` for additional project terms.
 
 Duplicate requirement codes are an error in every command, not only in `atf check`.
 ## Requirement documents

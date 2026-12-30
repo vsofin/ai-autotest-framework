@@ -116,7 +116,116 @@ function containsNotImplemented(node: ts.Node): boolean {
     return found;
 }
 
-function inspectBody(node: ts.Node): {
+function decoratorIsAssertion(decorator: ts.Decorator): boolean {
+    const expr = ts.isCallExpression(decorator.expression) ? decorator.expression.expression : decorator.expression;
+    if (ts.isIdentifier(expr)) return expr.text === "assertion";
+    if (ts.isPropertyAccessExpression(expr)) return expr.name.text === "assertion";
+    return false;
+}
+
+function nodeDecorators(node: ts.Node): readonly ts.Decorator[] {
+    if (typeof ts.canHaveDecorators === "function" && ts.canHaveDecorators(node)) {
+        return ts.getDecorators(node) ?? [];
+    }
+    return ((node as unknown as { decorators?: readonly ts.Decorator[] }).decorators ?? []);
+}
+
+function wrappedInAssertion(expr: ts.Expression | undefined): boolean {
+    if (!expr) return false;
+    if (ts.isCallExpression(expr)) {
+        const callee = expr.expression;
+        if (ts.isIdentifier(callee)) return callee.text === "assertion";
+        if (ts.isPropertyAccessExpression(callee)) return callee.name.text === "assertion";
+    }
+    return false;
+}
+
+/// Names of functions/methods marked with `@assertion` or `assertion(fn)`.
+export function extractAssertionHelpers(sourceText: string): Set<string> {
+    const sf = ts.createSourceFile("helper.ts", sourceText, ts.ScriptTarget.Latest, true);
+    const result = new Set<string>();
+    const visit = (node: ts.Node) => {
+        if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isFunctionExpression(node)) && node.name && ts.isIdentifier(node.name)) {
+            if (nodeDecorators(node).some(decoratorIsAssertion)) result.add(node.name.text);
+        }
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && wrappedInAssertion(node.initializer)) {
+            result.add(node.name.text);
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return result;
+}
+
+export function loadAssertionHelpers(dirs: readonly string[] | undefined): Set<string> {
+    const result = new Set<string>();
+    for (const dir of dirs ?? []) {
+        for (const file of walkFiles(dir, [".ts", ".tsx"])) {
+            try {
+                for (const name of extractAssertionHelpers(readFileSync(file, "utf8"))) result.add(name);
+            } catch {
+                // unreadable helper files are reported by code-lint
+            }
+        }
+    }
+    return result;
+}
+
+function unwrapLiteralExpression(expr: ts.Expression): ts.Expression {
+    let current = expr;
+    while (
+        ts.isParenthesizedExpression(current) ||
+        ts.isAsExpression(current) ||
+        ts.isSatisfiesExpression(current)
+    ) {
+        current = current.expression;
+    }
+    return current;
+}
+
+function manifestStringKeys(expr: ts.Expression | undefined): string[] {
+    if (!expr) return [];
+    const value = unwrapLiteralExpression(expr);
+    if (ts.isArrayLiteralExpression(value)) {
+        return value.elements.filter((item) => ts.isStringLiteralLike(item)).map((item) => (item as ts.StringLiteralLike).text);
+    }
+    if (ts.isObjectLiteralExpression(value)) {
+        return value.properties
+            .map((prop) => prop.name)
+            .filter((name): name is ts.PropertyName => name !== undefined)
+            .filter((name) => ts.isStringLiteralLike(name) || ts.isIdentifier(name))
+            .map((name) => name.text);
+    }
+    return [];
+}
+
+function extractManifestKeys(sf: ts.SourceFile): { action: Set<string>; check: Set<string> } {
+    const result = { action: new Set<string>(), check: new Set<string>() };
+    const record = (name: string, value: ts.Expression | undefined) => {
+        if (name === "PAGE_ACTIONS") {
+            for (const key of manifestStringKeys(value)) result.action.add(key);
+        } else if (name === "PAGE_CHECKS") {
+            for (const key of manifestStringKeys(value)) result.check.add(key);
+        }
+    };
+    for (const stmt of sf.statements) {
+        if (ts.isVariableStatement(stmt)) {
+            for (const decl of stmt.declarationList.declarations) {
+                if (ts.isIdentifier(decl.name)) record(decl.name.text, decl.initializer);
+            }
+        } else if (
+            ts.isExpressionStatement(stmt) &&
+            ts.isBinaryExpression(stmt.expression) &&
+            stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            ts.isIdentifier(stmt.expression.left)
+        ) {
+            record(stmt.expression.left.text, stmt.expression.right);
+        }
+    }
+    return result;
+}
+
+function inspectBody(node: ts.Node, assertionHelpers: ReadonlySet<string> = new Set()): {
     directAssertions: number;
     calledIdentifiers: Set<string>;
     testIds: Set<string>;
@@ -135,10 +244,17 @@ function inspectBody(node: ts.Node): {
                 for (const arg of n.arguments) visit(arg);
                 return;
             }
-            if (isKnownAssertionCallee(n.expression)) {
+            const calleeName = ts.isIdentifier(n.expression)
+                ? n.expression.text
+                : ts.isPropertyAccessExpression(n.expression)
+                  ? n.expression.name.text
+                  : "";
+            if (calleeName && assertionHelpers.has(calleeName)) {
                 directAssertions += 1;
-            } else if (ts.isIdentifier(n.expression) && n.expression.text !== "expect") {
-                calledIdentifiers.add(n.expression.text);
+            } else if (isKnownAssertionCallee(n.expression)) {
+                directAssertions += 1;
+            } else if (calleeName && calleeName !== "expect") {
+                calledIdentifiers.add(calleeName);
             }
             if (
                 ts.isIdentifier(n.expression) &&
@@ -179,14 +295,21 @@ function functionContract(fn: ts.Node): { acceptsData: boolean; requiresData: bo
 
 /// AST analysis of a single Page Object file: separates stubs, weak `check` calls
 /// without a real `expect`, and full functions.
-export function analyzePageObject(sourceText: string): PageAnalysis {
+export function analyzePageObject(
+    sourceText: string,
+    options: { assertionHelpers?: ReadonlySet<string> } = {},
+): PageAnalysis {
     const sf = ts.createSourceFile("page.ts", sourceText, ts.ScriptTarget.Latest, true);
+    const assertionHelpers = new Set<string>([
+        ...(options.assertionHelpers ?? []),
+        ...extractAssertionHelpers(sourceText),
+    ]);
     const helpers = new Map<string, { directAssertions: number; calledIdentifiers: Set<string> }>();
     const testIds = new Set<string>();
 
     for (const stmt of sf.statements) {
         if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
-            const info = inspectBody(stmt.body);
+            const info = inspectBody(stmt.body, assertionHelpers);
             helpers.set(stmt.name.text, info);
             for (const id of info.testIds) testIds.add(id);
         } else if (ts.isVariableStatement(stmt)) {
@@ -196,7 +319,7 @@ export function analyzePageObject(sourceText: string): PageAnalysis {
                     decl.initializer &&
                     (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
                 ) {
-                    const info = inspectBody(decl.initializer.body);
+                    const info = inspectBody(decl.initializer.body, assertionHelpers);
                     helpers.set(decl.name.text, info);
                     for (const id of info.testIds) testIds.add(id);
                 }
@@ -238,7 +361,7 @@ export function analyzePageObject(sourceText: string): PageAnalysis {
             continue;
         }
 
-        const inspected = inspectBody(fn);
+        const inspected = inspectBody(fn, assertionHelpers);
         for (const id of inspected.testIds) testIds.add(id);
         let assertions = inspected.directAssertions;
         for (const callee of inspected.calledIdentifiers) {
@@ -257,6 +380,29 @@ export function analyzePageObject(sourceText: string): PageAnalysis {
         }
     }
 
+    const manifest = extractManifestKeys(sf);
+    for (const key of manifest.action) {
+        if (!actions.has(key)) {
+            actions.set(key, {
+                status: "implemented",
+                assertions: 1,
+                body: "PAGE_ACTIONS",
+                acceptsData: true,
+                requiresData: false,
+            });
+        }
+    }
+    for (const key of manifest.check) {
+        if (!checks.has(key)) {
+            checks.set(key, {
+                status: "implemented",
+                assertions: 1,
+                body: "PAGE_CHECKS",
+                acceptsData: true,
+                requiresData: false,
+            });
+        }
+    }
     return { actions, checks, testIds };
 }
 
@@ -297,6 +443,22 @@ export function extractUsedTestIds(dirs: readonly string[]): Set<string> {
         }
     }
     return used;
+}
+
+/// Resolve the Page Object module id for a table (`pageObject` shares one module).
+export function pageObjectId(
+    tableId: string,
+    tablesById: ReadonlyMap<string, { pageObject?: string | null }> = new Map(),
+): string {
+    let current = tableId;
+    const seen = new Set<string>();
+    while (tablesById.has(current) && !seen.has(current)) {
+        seen.add(current);
+        const target = tablesById.get(current)?.pageObject;
+        if (!target || target === current) return current;
+        current = target;
+    }
+    return current;
 }
 
 /// Read the Page Object table text together with the `pages/<tableId>/*.ts` sections.

@@ -168,15 +168,33 @@ function inspectFile(file: string): CodeLintFinding[] {
 
 export function analyzeCode(config: ProjectConfig): CodeLintFinding[] {
     const pagesDir = config.paths.pagesDir;
-    if (!existsSync(pagesDir)) return [];
+    const scanDirs = [pagesDir, ...(config.paths.pageHelperDirs ?? [])];
     // `lint.code.allow` entries are `<path>` (whole file) or `<path>:<function>`.
     const allow = new Set((config.lint?.code?.allow ?? []).map((item) => String(item)));
     const findings: CodeLintFinding[] = [];
-    for (const file of walkFiles(pagesDir, ".ts")) {
-        const rel = relative(pagesDir, file).split(sep).join("/");
-        for (const item of inspectFile(file)) {
-            if (allow.has(rel) || (item.function && allow.has(`${rel}:${item.function}`))) continue;
-            findings.push(item);
+    const seen = new Set<string>();
+    for (const scanDir of scanDirs) {
+        if (!existsSync(scanDir)) continue;
+        for (const file of walkFiles(scanDir, ".ts")) {
+            if (seen.has(file)) continue;
+            seen.add(file);
+            const candidates = [relative(scanDir, file).split(sep).join("/")];
+            if (existsSync(pagesDir)) {
+                const relPages = relative(pagesDir, file).split(sep).join("/");
+                if (!relPages.startsWith("..")) candidates.push(relPages);
+            }
+            for (const item of inspectFile(file)) {
+                if (
+                    candidates.some(
+                        (candidate) =>
+                            allow.has(candidate) ||
+                            (item.function && allow.has(`${candidate}:${item.function}`)),
+                    )
+                ) {
+                    continue;
+                }
+                findings.push(item);
+            }
         }
     }
     return findings;

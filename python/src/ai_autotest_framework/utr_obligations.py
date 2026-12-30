@@ -227,7 +227,7 @@ def _condition_terms(text: str, pattern: re.Pattern[str]) -> list[str]:
 
 
 NEGATIVE_SIGNAL = _word(
-    r"not|cannot|can't|never|disabled|hidden|forbidden|denied|reject(?:s|ed)?|error|invalid|empty|missing|"
+    r"not|cannot|can't|never|disabl(?:e|es|ed)|hidden|forbidden|denied|reject(?:s|ed)?|error|invalid|empty|missing|"
     r"no\s+access|read[\s-]?only|does\s+not|without|absent"
 )
 BOUNDARY_EXPLICIT_SIGNAL = _word(
@@ -236,6 +236,21 @@ BOUNDARY_EXPLICIT_SIGNAL = _word(
 BOUNDARY_GENERIC_SIGNAL = _word(
     r"exceed(?:s|ed)?|limit(?:s|ed)?|boundary|more|less|greater|fewer|empty|zero|0|maximum|max|minimum|min"
 )
+
+
+def _mask_spans(text: str, patterns: list[Any]) -> str:
+    """Blank code spans, quoted literals and ignored fragments, preserving offsets."""
+    chars = list(text)
+    for raw in patterns:
+        try:
+            pattern = _as_pattern(raw)
+        except re.error:
+            continue
+        for match in pattern.finditer(text):
+            for index in range(match.start(), match.end()):
+                if chars[index] != "\n":
+                    chars[index] = " "
+    return "".join(chars)
 
 
 def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
@@ -247,11 +262,20 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
     boundary_patterns = list(_cfg(config, "boundaryPatterns", "boundary_patterns", BASE_BOUNDARY_PATTERNS)) + list(
         _cfg(config, "extraBoundaryPatterns", "extra_boundary_patterns", []) or []
     )
+    quoted_raw = _cfg(config, "quotedPattern", "quoted_pattern", QUOTED_PATTERN)
+    ignore_patterns = [
+        re.compile(r"`[^`]*`"),
+        quoted_raw,
+        *list(_cfg(config, "ignorePatterns", "ignore_patterns", []) or []),
+    ]
+    # UI labels and literals do not describe behavior obligations: mask them
+    # before scanning for negative/boundary/branch cues.
+    scan_text = _mask_spans(text, ignore_patterns)
 
     found_negative = False
     for raw in negative_patterns:
         pattern = _as_pattern(raw)
-        match = pattern.search(text)
+        match = pattern.search(scan_text)
         if match and not found_negative:
             found_negative = True
             obligations.append({"kind": "negative", "cue": match.group(0).strip(), "covered": False})
@@ -259,7 +283,7 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
     candidates: list[dict[str, Any]] = []
     for raw in boundary_patterns:
         pattern = _as_pattern(raw)
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(scan_text):
             candidates.append({"start": match.start(), "end": match.end(), "cue": match.group(0).strip()})
     # Longest match wins at the same start; partial overlaps ("at most 5" vs
     # "5 items") merge into one obligation.
@@ -274,19 +298,19 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
     for span in boundary_spans:
         obligations.append({"kind": "boundary", "cue": span["cue"], "covered": False})
 
-    quoted_pattern = _as_pattern(_cfg(config, "quotedPattern", "quoted_pattern", QUOTED_PATTERN))
+    quoted_pattern = _as_pattern(quoted_raw)
     quoted = [match.group(1).strip() for match in quoted_pattern.finditer(text)]
     or_pattern = _as_pattern(_cfg(config, "orPattern", "or_pattern", OR_PATTERN))
-    has_or = or_pattern.search(text) is not None
+    has_or = or_pattern.search(scan_text) is not None
     branch_context = _as_pattern(_cfg(config, "branchContextPattern", "branch_context_pattern", BRANCH_CONTEXT))
-    has_branch_context = branch_context.search(text) is not None
+    has_branch_context = branch_context.search(scan_text) is not None
     cond_pattern = _as_pattern(
         _cfg(config, "conditionalBranchPattern", "conditional_branch_pattern", CONDITIONAL_BRANCH)
     )
-    cond_match = cond_pattern.search(text)
+    cond_match = cond_pattern.search(scan_text)
 
     if has_or:
-        terms = _or_branch_terms(text, or_pattern)
+        terms = _or_branch_terms(scan_text, or_pattern)
         obligation: Obligation = {
             "kind": "branches",
             "cue": " / ".join(quoted[:4]) if len(quoted) >= 2 else 'alternative "or"',
@@ -298,7 +322,7 @@ def extract_obligations(text: str, config: Any = None) -> list[Obligation]:
     elif has_branch_context and len(quoted) >= 2:
         obligations.append({"kind": "branches", "cue": " / ".join(quoted[:4]), "covered": False})
     elif cond_match:
-        terms = _condition_terms(text, cond_pattern)
+        terms = _condition_terms(scan_text, cond_pattern)
         obligation = {
             "kind": "branches",
             "cue": f'condition "{cond_match.group(0).strip().lower()}"',

@@ -175,6 +175,7 @@ export function parseTextModelFile(
     let tableKind = "";
     let tableRoute = "";
     let tableGraph = "";
+    let tablePageObject = "";
     let roles: string[] = [];
     let tableTags: string[] = [];
     let states: ModelState[] = [];
@@ -271,7 +272,7 @@ export function parseTextModelFile(
 
         // Table metadata before the first case.
         if (!currentCase) {
-            const meta = /^([a-z]+):\s*(.*)$/i.exec(trimmed);
+            const meta = /^([a-z][a-z0-9_-]*):\s*(.*)$/i.exec(trimmed);
             if (meta) {
                 const key = meta[1].toLowerCase();
                 const val = meta[2].trim();
@@ -281,6 +282,9 @@ export function parseTextModelFile(
                 else if (key === "kind" || key === "table-kind" || key === "table_kind") tableKind = val.trim().toLowerCase();
                 else if (key === "route") tableRoute = val.trim();
                 else if (key === "graph" || key === "graph-id" || key === "graph_id") tableGraph = val.trim();
+                else if (key === "page-object" || key === "page_object" || key === "pageobject" || key === "page") {
+                    tablePageObject = val.trim();
+                }
                 else if (key === "role" || key === "roles") {
                     roles = val
                         .split(",")
@@ -488,6 +492,7 @@ export function parseTextModelFile(
         kind: (tableKind || null) as "positive" | "negative" | null,
         ...(tableRoute ? { route: tableRoute } : {}),
         ...(tableGraph ? { graphDeclared: tableGraph } : {}),
+        ...(tablePageObject ? { pageObject: tablePageObject } : {}),
         sheet,
         epic: tableMeta.epics.length === 1 ? tableMeta.epics[0] : null,
         feature: tableMeta.features.length === 1 ? tableMeta.features[0] : null,
@@ -596,6 +601,30 @@ export function loadTextModelDir(
         seenTables.add(parsed.table.id);
         tables.push(parsed.table);
         tc.push(...parsed.cases);
+    }
+
+    const tablesById = new Map(tables.map((table) => [table.id, table]));
+    for (const table of tables) {
+        const target = table.pageObject;
+        if (!target) continue;
+        if (!tablesById.has(target)) {
+            problems.push(`${table.id}: page-object refers to unknown table "${target}"`);
+            continue;
+        }
+        if (target === table.id) {
+            problems.push(`${table.id}: page-object cannot refer to itself`);
+            continue;
+        }
+        const seen = new Set<string>([table.id]);
+        let current: string | undefined = target;
+        while (current && tablesById.has(current)) {
+            if (seen.has(current)) {
+                problems.push(`${table.id}: page-object chain has a cycle`);
+                break;
+            }
+            seen.add(current);
+            current = tablesById.get(current)?.pageObject ?? undefined;
+        }
     }
 
     const graphFiles = readdirSync(dir, { withFileTypes: true })
@@ -792,6 +821,7 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
     if (table.kind) lines.push(`kind: ${table.kind}`);
     if (table.route) lines.push(`route: ${table.route}`);
     if (table.graphDeclared) lines.push(`graph: ${table.graphDeclared}`);
+    if (table.pageObject) lines.push(`page-object: ${table.pageObject}`);
     if (table.sheet && table.sheet !== table.roles[0]) {
         lines.push(`sheet: ${table.sheet}`);
     }

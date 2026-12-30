@@ -170,24 +170,40 @@ def _inspect_file(path: Path) -> list[dict[str, Any]]:
 
 
 def analyze_code(config: dict[str, Any]) -> list[dict[str, Any]]:
-    pages_dir = Path(config["paths"]["pagesDir"])
-    if not pages_dir.exists():
-        return []
+    paths = config.get("paths") or {}
+    pages_dir = Path(paths["pagesDir"])
+    scan_dirs = [pages_dir, *(Path(item) for item in (paths.get("pageHelperDirs") or []))]
     lint_cfg = ((config.get("lint") or {}).get("code") or {}) if isinstance(config.get("lint"), dict) else {}
     allow = {str(item) for item in (lint_cfg.get("allow") or [])}
     findings: list[dict[str, Any]] = []
-    for file in walk_files(str(pages_dir), ".py"):
-        path = Path(file)
-        try:
-            relative = path.resolve().relative_to(pages_dir.resolve()).as_posix()
-        except ValueError:
-            relative = path.name
-        for item in _inspect_file(path):
-            function = item.get("function") or ""
-            # `lint.code.allow` entries are `<path>` (whole file) or `<path>:<function>`.
-            if relative in allow or (function and f"{relative}:{function}" in allow):
+    seen_files: set[Path] = set()
+    for scan_dir in scan_dirs:
+        if not scan_dir.exists():
+            continue
+        for file in walk_files(str(scan_dir), ".py"):
+            path = Path(file).resolve()
+            if path in seen_files:
                 continue
-            findings.append(item)
+            seen_files.add(path)
+            candidates: list[str] = []
+            try:
+                candidates.append(path.relative_to(scan_dir.resolve()).as_posix())
+            except ValueError:
+                pass
+            if pages_dir.exists():
+                try:
+                    candidates.append(path.relative_to(pages_dir.resolve()).as_posix())
+                except ValueError:
+                    pass
+            for item in _inspect_file(path):
+                function = item.get("function") or ""
+                # `lint.code.allow` entries are `<path>` (whole file) or `<path>:<function>`.
+                if any(
+                    candidate in allow or (function and f"{candidate}:{function}" in allow)
+                    for candidate in candidates
+                ):
+                    continue
+                findings.append(item)
     return findings
 
 

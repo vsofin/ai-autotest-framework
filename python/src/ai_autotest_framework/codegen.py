@@ -16,7 +16,14 @@ from typing import Any
 
 from .graph import graph_for_table, model_graphs
 from .keys import key_of, slug
-from .page_ast import analyze_page_object, declared_page_keys, page_file_stem, read_page_module_text
+from .page_ast import (
+    analyze_page_object,
+    declared_page_keys,
+    load_assertion_helpers,
+    page_file_stem,
+    page_object_id,
+    read_page_module_text,
+)
 from .text import same_text
 from .text_model import is_data_call
 
@@ -91,6 +98,12 @@ def _module_import(config: dict[str, Any], table_id: str) -> str:
     return f"{pages_import}.{stem}" if pages_import else stem
 
 
+def _table_page_id(table: dict[str, Any], tables_by_id: dict[str, dict[str, Any]] | None = None) -> str:
+    if tables_by_id and table.get("id") in tables_by_id:
+        return page_object_id(str(table["id"]), tables_by_id)
+    return str(table.get("pageObject") or table["id"])
+
+
 def _runtime_context_injection(config: dict[str, Any]) -> tuple[list[str], list[str], list[tuple[str, str]]]:
     """Return (extra import lines, extra fixture names, extra run_case kwargs)."""
     runtime = config.get("runtime") or {}
@@ -133,7 +146,12 @@ def _append_unique_kwargs(keyword_args: list[tuple[str, str]], extra: list[tuple
         existing.add(name)
 
 
-def render_spec(table: dict[str, Any], cases: list[dict[str, Any]], config: dict[str, Any]) -> str:
+def render_spec(
+    table: dict[str, Any],
+    cases: list[dict[str, Any]],
+    config: dict[str, Any],
+    tables_by_id: dict[str, dict[str, Any]] | None = None,
+) -> str:
     """Generate the Python pytest spec text for one model table."""
     runtime = config.get("runtime") or {}
     uses_data = any(_case_uses_data_generator(item) for item in cases)
@@ -172,7 +190,7 @@ def render_spec(table: dict[str, Any], cases: list[dict[str, Any]], config: dict
             "import allure",
             *(["import pytest"] if marker_names else []),
             "",
-            f"from {_module_import(config, table['id'])} import actions, checks",
+            f"from {_module_import(config, _table_page_id(table, tables_by_id))} import actions, checks",
             f"from {runtime.get('stepImport', 'ai_autotest_framework.runtime')} import run_case",
         ]
     )
@@ -437,23 +455,25 @@ def render_graph_page_stub(graph: dict[str, Any], config: dict[str, Any]) -> str
     expected = expected_graph_keys(graph)
     nav = _graph_navigation_config(config)
     nodes = {str(node.get("id")): node for node in graph.get("nodes", [])}
-    menu_actions: dict[str, tuple[str, str]] = {}
-    page_actions: dict[str, str] = {}
+    menu_actions: dict[str, tuple[str, str, str | None]] = {}
+    page_actions: dict[str, tuple[str, str | None]] = {}
     page_checks: dict[str, str] = {}
     if nav is not None:
         wait_ms = int(nav.get("menuWaitMs", 300))
         collapse = str(nav.get("collapseButton", "Collapse"))
+        ready_selectors = nav.get("readySelectors") or {}
         for edge in graph.get("edges", []):
             target = nodes.get(str(edge.get("target", "")))
             if not target:
                 continue
             target_id = str(target.get("id", ""))
+            ready = ready_selectors.get(target_id) or target.get("ready") or None
             for step in edge.get("steps", []):
                 action_key = key_of(step)
                 if action_key == f"open-menu-{target_id}" and target.get("menu"):
-                    menu_actions[action_key] = (str(target.get("menu")), collapse)
+                    menu_actions[action_key] = (str(target.get("menu")), collapse, str(ready) if ready else None)
                 elif action_key == f"open-page-{target_id}" and target.get("url"):
-                    page_actions[action_key] = str(target.get("url"))
+                    page_actions[action_key] = (str(target.get("url")), str(ready) if ready else None)
                 for exp in step.get("expects", []):
                     check_key = key_of(exp)
                     if check_key == f"page-{target_id}-opened":
@@ -480,20 +500,24 @@ def render_graph_page_stub(graph: dict[str, Any], config: dict[str, Any]) -> str
     index = 0
     wait_ms = int((nav or {}).get("menuWaitMs", 300))
     collapse = str((nav or {}).get("collapseButton", "Collapse"))
+    ready_timeout = float((nav or {}).get("readyTimeout", 10.0))
     for key in expected["actions"]:
         index += 1
         if key in menu_actions and nav is not None:
-            label, collapse_label = menu_actions[key]
+            label, collapse_label, ready = menu_actions[key]
+            args = f"wait_ms={wait_ms}, collapse={_escape(collapse_label)}"
+            if ready:
+                args += f", ready={_escape(ready)}, ready_timeout={ready_timeout}"
             lines.append(f'@action({_escape(key)})')
             lines.append(f"def _a_{index}_{_python_fn_suffix(key)}(ctx, data=None):")
-            lines.append(
-                f"    graph_open_menu(ctx, {_escape(label)}, wait_ms={wait_ms}, collapse={_escape(collapse_label)})"
-            )
+            lines.append(f"    graph_open_menu(ctx, {_escape(label)}, {args})")
             lines.append("")
         elif key in page_actions and nav is not None:
+            url, ready = page_actions[key]
+            args = f", ready={_escape(ready)}, ready_timeout={ready_timeout}" if ready else ""
             lines.append(f'@action({_escape(key)})')
             lines.append(f"def _a_{index}_{_python_fn_suffix(key)}(ctx, data=None):")
-            lines.append(f"    graph_open_page(ctx, {_escape(page_actions[key])})")
+            lines.append(f"    graph_open_page(ctx, {_escape(url)}{args})")
             lines.append("")
         else:
             lines.append(_render_stub("action", key, index).rstrip("\n"))
@@ -556,6 +580,7 @@ def render_graph_spec(
     graph: dict[str, Any],
     cases: list[dict[str, Any]],
     config: dict[str, Any],
+    tables_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Generate the Python spec for one table in state-graph mode."""
     runtime = config.get("runtime") or {}
@@ -581,6 +606,14 @@ def render_graph_spec(
                 table_ids.append(table_id)
     if table["id"] not in table_ids:
         table_ids.insert(0, table["id"])
+    page_ids: list[str] = []
+    table_page_ids: dict[str, str] = {}
+    tables_map = tables_by_id or {}
+    for table_id in table_ids:
+        page_id = _table_page_id(tables_map.get(table_id, {"id": table_id}), tables_map)
+        table_page_ids[table_id] = page_id
+        if page_id not in page_ids:
+            page_ids.append(page_id)
     lines: list[str] = [SPEC_HEADER.rstrip("\n")]
     lines.append(f"# State graph: {graph.get('id', 'graph')} | start: {graph.get('start', '')}")
     marker_names: list[str] = []
@@ -598,9 +631,9 @@ def render_graph_spec(
         *(["import pytest"] if marker_names else []),
         "",
     ]
-    for idx, table_id in enumerate(table_ids):
+    for idx, page_id in enumerate(page_ids):
         imports.append(
-            f"from {_module_import(config, table_id)} import actions as table_actions_{idx}, checks as table_checks_{idx}"
+            f"from {_module_import(config, page_id)} import actions as table_actions_{idx}, checks as table_checks_{idx}"
         )
     imports.append(f"from {graph_module} import actions as graph_actions, checks as graph_checks")
     imports.append(f"from {runtime.get('stepImport', 'ai_autotest_framework.runtime')} import run_case, run_chain")
@@ -612,8 +645,8 @@ def render_graph_spec(
         lines.append(import_line)
     if uses_data:
         lines.append(f"from {runtime.get('dataImport', 'ai_autotest_framework.runtime')} import Data")
-    merge_actions = ", ".join(["**graph_actions", *[f"**table_actions_{i}" for i in range(len(table_ids))]])
-    merge_checks = ", ".join(["**graph_checks", *[f"**table_checks_{i}" for i in range(len(table_ids))]])
+    merge_actions = ", ".join(["**graph_actions", *[f"**table_actions_{i}" for i in range(len(page_ids))]])
+    merge_checks = ", ".join(["**graph_checks", *[f"**table_checks_{i}" for i in range(len(page_ids))]])
     lines.extend(["", f"actions = {{{merge_actions}}}", f"checks = {{{merge_checks}}}", ""])
     if len(marker_names) == 1:
         lines.extend(["pytestmark = pytest.mark." + marker_names[0], ""])
@@ -675,7 +708,8 @@ def render_graph_spec(
             # the same key without overriding each other.
             segment_case = case_by_id.get(segment.get("caseId"), {})
             segment_table = segment_case.get("table")
-            table_index = table_ids.index(segment_table) if segment_table in table_ids else -1
+            segment_page_id = table_page_ids.get(segment_table or "", "")
+            table_index = page_ids.index(segment_page_id) if segment_page_id in page_ids else -1
             action_parts = ["**graph_actions"]
             check_parts: list[str] = ["**graph_checks"]
             if table_index >= 0:
@@ -752,6 +786,14 @@ def _append_missing_stubs(page_path: Path, page_text: str, expected: dict[str, d
     return True
 
 
+def _page_groups(tables: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    tables_by_id = {table["id"]: table for table in tables}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for table in tables:
+        groups.setdefault(page_object_id(table["id"], tables_by_id), []).append(table)
+    return tables_by_id, groups
+
+
 def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list[str]:
     written: list[str] = []
     specs_dir = Path(config["paths"]["specsDir"])
@@ -760,27 +802,37 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
     pages_dir.mkdir(parents=True, exist_ok=True)
 
     executions = model.get("executions") or []
-    for table in model.get("tables", []):
+    tables = model.get("tables", [])
+    tables_by_id, page_groups = _page_groups(tables)
+    for table in tables:
         cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
         stem = page_file_stem(table["id"])
         spec_path = specs_dir / f"test_{stem}.py"
         graph = graph_for_table(model, table) if table.get("node") else None
         if graph is not None:
             table_executions = [item for item in executions if item.get("table") == table["id"]]
-            spec_text = render_graph_spec(table, table_executions, graph, model.get("tc", []), config)
+            spec_text = render_graph_spec(
+                table, table_executions, graph, model.get("tc", []), config, tables_by_id
+            )
         else:
-            spec_text = render_spec(table, cases, config)
+            spec_text = render_spec(table, cases, config, tables_by_id)
         if not spec_path.exists() or not same_text(spec_path.read_text(encoding="utf-8"), spec_text):
             spec_path.write_text(spec_text, encoding="utf-8", newline="\n")
             written.append(str(spec_path))
 
+    for page_id, group_tables in page_groups.items():
+        stem = page_file_stem(page_id)
         page_path = pages_dir / f"{stem}.py"
+        group_ids = {table["id"] for table in group_tables}
+        group_cases = [case for case in model.get("tc", []) if case.get("table") in group_ids]
         if not page_path.exists():
-            page_path.write_text(render_page_stub(table, cases, config), encoding="utf-8", newline="\n")
+            stub_table = dict(group_tables[0])
+            stub_table["id"] = page_id
+            page_path.write_text(render_page_stub(stub_table, group_cases, config), encoding="utf-8", newline="\n")
             written.append(str(page_path))
         else:
-            full_text = read_page_module_text(str(pages_dir), table["id"])
-            if _append_missing_stubs(page_path, full_text, expected_table_keys(cases), "table"):
+            full_text = read_page_module_text(str(pages_dir), page_id)
+            if _append_missing_stubs(page_path, full_text, expected_table_keys(group_cases), "table"):
                 written.append(str(page_path))
 
     for graph in model_graphs(model):
@@ -819,8 +871,14 @@ def _data_usage(items: list[dict[str, Any]]) -> dict[str, set[bool]]:
     return usage
 
 
-def _contract_problems(page_text: str, label: str, action_usage: dict[str, set[bool]], check_usage: dict[str, set[bool]]) -> list[str]:
-    analysis = analyze_page_object(page_text)
+def _contract_problems(
+    page_text: str,
+    label: str,
+    action_usage: dict[str, set[bool]],
+    check_usage: dict[str, set[bool]],
+    assertion_helpers: set[str] | None = None,
+) -> list[str]:
+    analysis = analyze_page_object(page_text, assertion_helpers)
     problems: list[str] = []
     for kind, usage in (("action", action_usage), ("check", check_usage)):
         entries = analysis.get(kind + "s", {})
@@ -840,9 +898,12 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
     specs_dir = Path(config["paths"]["specsDir"])
     pages_dir = Path(config["paths"]["pagesDir"])
     expected_specs: set[str] = set()
+    assertion_helpers = load_assertion_helpers(config.get("paths", {}).get("pageHelperDirs") or [])
 
     executions = model.get("executions") or []
-    for table in model.get("tables", []):
+    tables = model.get("tables", [])
+    tables_by_id, page_groups = _page_groups(tables)
+    for table in tables:
         cases = [case for case in model.get("tc", []) if case.get("table") == table["id"]]
         stem = page_file_stem(table["id"])
         spec_name = f"test_{stem}.py"
@@ -851,20 +912,26 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
         graph = graph_for_table(model, table) if table.get("node") else None
         if graph is not None:
             table_executions = [item for item in executions if item.get("table") == table["id"]]
-            expected_spec = render_graph_spec(table, table_executions, graph, model.get("tc", []), config)
+            expected_spec = render_graph_spec(
+                table, table_executions, graph, model.get("tc", []), config, tables_by_id
+            )
         else:
-            expected_spec = render_spec(table, cases, config)
+            expected_spec = render_spec(table, cases, config, tables_by_id)
         if not spec_path.exists():
             drift.append(f"missing spec: {spec_name}")
         elif not same_text(spec_path.read_text(encoding="utf-8"), expected_spec):
             drift.append(f"spec diverges from the model: {spec_name}")
 
-        full_page_text = read_page_module_text(str(pages_dir), table["id"])
+    for page_id, group_tables in page_groups.items():
+        stem = page_file_stem(page_id)
+        full_page_text = read_page_module_text(str(pages_dir), page_id)
         if not full_page_text:
             drift.append(f"missing Page Object: {stem}.py")
             continue
+        group_ids = {table["id"] for table in group_tables}
+        group_cases = [case for case in model.get("tc", []) if case.get("table") in group_ids]
         declared = declared_page_keys(full_page_text)
-        expected = expected_table_keys(cases)
+        expected = expected_table_keys(group_cases)
         for key in expected["actions"]:
             if key not in declared["action"]:
                 drift.append(f'{stem}.py: missing action("{key}")')
@@ -879,13 +946,15 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
                 drift.append(f'{stem}.py: extra check("{key}")')
         action_usage: dict[str, set[bool]] = {}
         check_usage: dict[str, set[bool]] = {}
-        for case in cases:
+        for case in group_cases:
             for key, flags in _data_usage([case]).items():
                 if key in expected["actions"]:
                     action_usage.setdefault(key, set()).update(flags)
                 if key in expected["checks"]:
                     check_usage.setdefault(key, set()).update(flags)
-        drift.extend(_contract_problems(full_page_text, f"{stem}.py", action_usage, check_usage))
+        drift.extend(
+            _contract_problems(full_page_text, f"{stem}.py", action_usage, check_usage, assertion_helpers)
+        )
 
     for graph in model_graphs(model):
         graph_stem = _graph_page_stem(graph)
@@ -932,6 +1001,7 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
                     f"{graph_stem}.py",
                     graph_action_usage,
                     graph_check_usage,
+                    assertion_helpers,
                 )
             )
 

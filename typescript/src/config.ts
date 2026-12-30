@@ -32,6 +32,7 @@ export function resolvePaths(paths: ProjectPaths): ResolvedPaths {
     const model = join(paths.e2eDir, "model");
     return {
         ...paths,
+        pageHelperDirs: paths.pageHelperDirs ?? [],
         modelDir: paths.modelDir ?? join(model, "tables"),
         modelJson: paths.modelJson ?? join(model, "model.json"),
         baseline: paths.baseline ?? join(model, "quality.baseline.json"),
@@ -64,6 +65,7 @@ function absolutize(paths: ProjectPaths, base: string): ProjectPaths {
         specsDir: abs(paths.specsDir) as string,
         pagesDir: abs(paths.pagesDir) as string,
         testIdScanDirs: paths.testIdScanDirs.map((dir) => resolve(base, dir)),
+        pageHelperDirs: (paths.pageHelperDirs ?? []).map((dir) => resolve(base, dir)),
     };
     for (const key of [
         "modelDir",
@@ -182,6 +184,13 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
     ) {
         throw new Error(`${where("paths.testIdScanDirs")} must be an array of directories`);
     }
+    if (
+        config.paths.pageHelperDirs !== undefined &&
+        (!Array.isArray(config.paths.pageHelperDirs) ||
+            config.paths.pageHelperDirs.some((dir) => typeof dir !== "string" || !dir))
+    ) {
+        throw new Error(`${where("paths.pageHelperDirs")} must be an array of directories`);
+    }
     if (!Array.isArray(config.roles) || !config.roles.length) {
         throw new Error(`${where("roles")} must be a non-empty array`);
     }
@@ -260,6 +269,24 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
                 }
             }
         }
+        if (nav.readySelectors !== undefined) {
+            if (
+                !nav.readySelectors ||
+                typeof nav.readySelectors !== "object" ||
+                Array.isArray(nav.readySelectors) ||
+                Object.entries(nav.readySelectors).some(
+                    ([nodeId, selector]) => !nodeId || typeof selector !== "string" || !selector.trim(),
+                )
+            ) {
+                throw new Error(`${where("runtime.graphNavigation.readySelectors")} must map node ids to non-empty selectors`);
+            }
+        }
+        if (
+            nav.readyTimeout !== undefined &&
+            (typeof nav.readyTimeout !== "number" || !Number.isFinite(nav.readyTimeout) || nav.readyTimeout <= 0)
+        ) {
+            throw new Error(`${where("runtime.graphNavigation.readyTimeout")} must be a positive number`);
+        }
     }
     if (config.lint !== undefined) {
         const lint = config.lint;
@@ -319,6 +346,12 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
         }
         if (graph.maxLinks !== undefined && (!Number.isInteger(graph.maxLinks) || graph.maxLinks < 0)) {
             throw new Error(`${where("graph.maxLinks")} must be a non-negative integer`);
+        }
+    }
+    if (config.utr?.ignorePatterns !== undefined) {
+        const ignore = config.utr.ignorePatterns;
+        if (!Array.isArray(ignore) || ignore.some((item) => !(item instanceof RegExp))) {
+            throw new Error(`${where("utr.ignorePatterns")} must be an array of RegExp patterns`);
         }
     }
     if (config.utr?.lint !== undefined) {

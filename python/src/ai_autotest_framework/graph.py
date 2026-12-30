@@ -96,6 +96,7 @@ def parse_graph_file(
                     "title": item_id,
                     "url": "",
                     "menu": "",
+                    "ready": "",
                     "menuSource": None,
                     "start": False,
                     "afterAuth": False,
@@ -126,6 +127,8 @@ def parse_graph_file(
                 current_node["url"] = value
             elif key == "menu":
                 current_node["menu"] = value
+            elif key == "ready":
+                current_node["ready"] = value
             elif key in ("menu-source", "menusource"):
                 current_node["menuSource"] = bool_value(value)
             elif key == "start":
