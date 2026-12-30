@@ -16,6 +16,7 @@ from .code_lint import code_lint_command
 from .codegen import verify_generated_files, write_generated_files
 from .completeness import completeness_command
 from .config import load_config
+from .fixes import fix_standalone_targets
 from .coverage import coverage_command, read_model_json
 from .manifest import manifest_command
 from .model_view import diff_models, format_diff, format_summary, load_model, model_text, write_model_json
@@ -51,7 +52,7 @@ Usage:
   atf <command> [options]
 
 Commands:
-  parse         Parse *.model.md into model/model.json
+  parse         Parse *.model.md into model/model.json (--fix-standalone inserts standalone: false)
   generate      Generate pytest specs and Page Object stubs
   verify        Verify that generated files match the model
   diff          Show the structural difference from the committed model
@@ -110,8 +111,40 @@ def _resolve_config_file(argv: list[str], explicit: str | None) -> str | None:
     return None
 
 
+def _standalone_fix_dir(config: dict[str, Any]) -> str | None:
+    source = config.get("modelSource")
+    if source is not None:
+        directory = getattr(source, "directory", None)
+        return directory if isinstance(directory, str) and directory else None
+    return config["paths"].get("modelDir")
+
+
 def _run_parse(config: dict[str, Any], argv: list[str]) -> int:
     options = parse_cli_options(argv)
+    if options.get("fix-standalone") is True:
+        directory = _standalone_fix_dir(config)
+        if not directory:
+            print("Standalone fix skipped: modelSource has no text model directory.")
+        else:
+            before = load_model(config)
+            known = set(before["problems"])
+            rejected = False
+
+            def _validate(_changed: list[str]) -> bool:
+                nonlocal rejected
+                after = load_model(config)
+                ok = all(problem in known for problem in after["problems"])
+                if not ok:
+                    rejected = True
+                return ok
+
+            changed = fix_standalone_targets(directory, validate=_validate)
+            if rejected:
+                print("Standalone fix skipped: it would make the model invalid.")
+            elif changed:
+                print(f"Fixed standalone: false for {len(changed)} case(s): {', '.join(changed)}")
+            else:
+                print("No standalone fixes needed.")
     loaded = load_model(config)
     print(format_summary(loaded["model"], loaded["problems"], loaded["coverage"]))
     if loaded["problems"]:

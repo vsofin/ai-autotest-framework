@@ -74,7 +74,7 @@
 
 ## Состояние
 
-Текущий релиз: `0.5.0` (`0.5.x`, до 1.0). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; этот выпуск можно установить с GitHub-тега `v0.5.0`.
+Текущий релиз: `0.8.0` (`0.8.x`, до 1.0). Публичный API достаточно стабилен для внешних проектов, но может меняться в минорных версиях. Пакет распространяется через npm и PyPI под именем `ai-autotest-framework`; этот выпуск можно установить с GitHub-тега `v0.8.0`.
 
 ## Установка
 
@@ -86,7 +86,7 @@ npx atf --help
 Либо напрямую из репозитория по тегу:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.5.0"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.8.0"
 ```
 
 Требования: Node.js 22.6 или новее, TypeScript 5.9 (ставится как зависимость). Сгенерированные TypeScript-спеки импортируют `@playwright/test` и `allure-js-commons`; `@playwright/test` ставится в проекте, а `allure-js-commons` объявлен необязательной peer-зависимостью (`>=3.0.0`):
@@ -190,7 +190,13 @@ npx atf check        # полный статический конвейер по
 | `- <step text> [#id] [\| "data"]` | Шаг. Явный id стабилизирует имя сгенерированной функции. |
 | `  => <text> [REQ-...] [\| "data"]` | Ожидание шага выше. |
 
-Ячейка данных принимает литерал (`"user@example.com"`), число или вызов встроенного генератора (`Data.text()`, `Data.digits()`, `Data.email()`, `Data.int(min, max)`, `Data.oneOf(...)`, `Data.date(minYear, maxYear)`, `Data.env(name, fallback)`). У шага может быть несколько ожиданий.
+Ячейка данных принимает литерал (`"user@example.com"`), число или вызов встроенного генератора (`Data.text()`, `Data.digits()`, `Data.email()`, `Data.int(min, max)`, `Data.oneOf(...)`, `Data.date(minYear, maxYear)`, `Data.env(name, fallback)`, `Data.unique(prefix)`). У шага может быть несколько ожиданий. В структурированном JSON генераторы и ссылки на состояние можно задавать строками: `| {"Name": "Data.unique('default/e2e')", "Ref": "Data.ref('created')"}`; они вычисляются при запуске теста, а вложенные `{"$state": "key"}` / `{"$ref": "key"}` разрешаются рекурсивно.
+
+После шага можно указать `save: <key>` — возвращаемое действие значение сохраняется в `ctx.state`, а последующие данные используют `Data.ref("<key>")` / `{"$state": "<key>"}`.
+
+Для повторяемых вложенных таблиц runtime предоставляет `NestedTable`, `clickJs`/`click_js`, `pickOption`/`pick_option`, `normText`/`norm_text` и `compactText`/`compact_text` (оба стека): поиск таблицы по заголовкам, добавление/заполнение/удаление строк, safe-клики по overlay, выбор опций combobox/choice-input и нормализация текста заголовков/ячеек.
+
+`atf parse --fix-standalone` проставляет `standalone: false` кейсам-целям ссылок `-> link:` (с явным списком кейсов или всем кейсам целевого узла), которые наследуют standalone-запуск; если правка добавила бы модели новые ошибки, файлы не изменяются.
 
 ### Граф состояний и переходов
 
@@ -383,6 +389,8 @@ npx atf code-lint --json
 lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
 ```
 
+Обоснованное фиксированное ожидание можно подавить inline-комментарием `// atf: allow-sleep` (TS) или `# atf: allow-sleep` (Python) на строке вызова либо строкой выше.
+
 ### Контекст рантайма и graph-навигация
 
 Сгенерированные спеки передают фикстуры проекта в контекст Page Object:
@@ -399,7 +407,7 @@ lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
 
 Дубликаты action/check отклоняются runtime-реестром и диагностируются в `verify` / `check`. Таблица или кейс может задать `standalone: false` (синоним `link-only: true`): целевой кейс цепочки генерируется только как сегмент цепочки, без отдельного запуска. `standalone: false` — ошибка, если кейс не является целью link'а или в модели нет графа: тест не был бы сгенерирован. Для link-переходов из direct-страниц (`menu-source: false`) автоматически синтезируется переход `open-page-*`, если у целевого узла есть статический URL. Данные шагов и ожиданий могут ссылаться на `ctx.state` через `Data.ref("key")` или `{"$state": "key"}` / `{"$ref": "key"}`; значения подставляются при каждом action/check, включая сегменты linked-цепочек.
 
-Извлечение obligations из UTR игнорирует inline-код и литералы в кавычках (`disabled`, `hidden` в UI-подписях не создают обязательств) и поддерживает `utr.ignorePatterns` для дополнительных проектных терминов. Термины ветвлений по-прежнему берутся из исходного текста, поэтому альтернативы в кавычках остаются доказуемыми. Для встроенных русских negative/boundary/branch-паттернов задайте `utr.obligationRuleset: "ru-utr"` (или `"auto"`, чтобы следовать `utr.lint.ruleset`); по умолчанию остаётся английский набор для совместимости.
+Извлечение obligations из UTR игнорирует inline-код и литералы в кавычках (`disabled`, `hidden` в UI-подписях не создают обязательств) и поддерживает `utr.ignorePatterns` для дополнительных проектных терминов. Термины ветвлений по-прежнему берутся из исходного текста, поэтому альтернативы в кавычках остаются доказуемыми. Для встроенных русских negative/boundary/branch-паттернов задайте `utr.obligationRuleset: "ru-utr"` (или `"auto"`, чтобы следовать `utr.lint.ruleset`); `ru-utr` также принимает формулировки «ошибка» и «не сохранён». Флаг `utr.strictBranchCoverage: true` требует, чтобы альтернативы ветвления доказывались разными шагами или ожиданиями, а не одной общей фразой.
 
 Дубликаты кодов требований — ошибка во всех командах, а не только в `atf check`.
 ## Документы требований
@@ -442,7 +450,7 @@ pip install "ai-autotest-framework[runtime]"
 # или из локальной копии:
 pip install -e ".[runtime,dev]"
 # или из репозитория по тегу:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.5.0"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.8.0"
 ```
 
 Ядро фреймворка не имеет runtime-зависимостей. Сгенерированным Python-спекам нужны `pytest`, `pytest-playwright`, `allure-pytest` и `pytest-subtests` (для цепочек сценариев), а также `playwright` — всё это ставит extra `runtime`. Браузеры Playwright нужно установить отдельно: `python -m playwright install chromium`.

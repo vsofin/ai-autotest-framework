@@ -28,7 +28,7 @@ except ImportError:  # pragma: no cover - Allure is an optional runtime dependen
 
 from .data import GENERATORS, Data, StateRef, create_data
 from .keys import key_of, slug, transliterate
-from .text import diff_line, normalize_eol, same_text
+from .text import diff_line, normalize_eol, same_generated_text, same_text
 
 
 def resolve_data(value: Any, state: dict[str, Any]) -> Any:
@@ -400,7 +400,9 @@ def run_case(
             if action is None:
                 raise NotImplementedStep(f"not implemented: {key}")
             with case_step(step.get("text") or key):
-                action(context, resolve_data(step.get("data"), context.state))
+                result = action(context, resolve_data(step.get("data"), context.state))
+                if step.get("save"):
+                    context.set_state(str(step["save"]), result)
             for expectation in step.get("expects", []):
                 check_key = expectation.get("id") or slug(expectation.get("text", ""))
                 check = checks.get(check_key)
@@ -458,7 +460,9 @@ def run_chain(
             if action is None:
                 raise NotImplementedStep(f"not implemented: {key}")
             with case_step(step.get("text") or key):
-                action(segment_context, resolve_data(step.get("data"), segment_context.state))
+                result = action(segment_context, resolve_data(step.get("data"), segment_context.state))
+                if step.get("save"):
+                    segment_context.set_state(str(step["save"]), result)
             for expectation in step.get("expects", []):
                 check_key = expectation.get("id") or slug(expectation.get("text", ""))
                 check = segment_checks.get(check_key)
@@ -489,8 +493,16 @@ def run_chain(
         resources.cleanup()
 
 
+from .nested import NestedTable, click_js, compact_text, norm_text, pick_option  # noqa: E402  (re-exported runtime helpers)
+
+
 __all__ = [
     "Data",
+    "NestedTable",
+    "click_js",
+    "compact_text",
+    "norm_text",
+    "pick_option",
     "GENERATORS",
     "NotImplementedStep",
     "PageContext",
@@ -511,6 +523,7 @@ __all__ = [
     "run_chain",
     "resolve_data",
     "same_text",
+    "same_generated_text",
     "slug",
     "transliterate",
     "wait_for",

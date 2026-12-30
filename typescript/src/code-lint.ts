@@ -113,18 +113,27 @@ function inspectFile(file: string): CodeLintFinding[] {
 
     const findings: CodeLintFinding[] = [];
     const lineOf = (node: ts.Node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    const lines = text.split(/\r?\n/);
+    const sleepAllowed = (line: number): boolean => {
+        const sameLine = lines[line - 1] ?? "";
+        if (/#\s*atf:\s*allow-sleep\b|\/\/\s*atf:\s*allow-sleep\b/i.test(sameLine)) return true;
+        const previous = lines[line - 2] ?? "";
+        return /^\s*(?:\/\/|#)\s*atf:\s*allow-sleep\b/i.test(previous);
+    };
 
     const visit = (node: ts.Node) => {
         if (ts.isCallExpression(node)) {
             const name = callName(node.expression);
             if (SLEEP_CALLS.has(name)) {
-                findings.push({
-                    file,
-                    line: lineOf(node),
-                    rule: "forbidden-sleep",
-                    function: enclosingFunction(node),
-                    message: `${name}(): use an explicit condition/polling wait instead of a fixed delay`,
-                });
+                if (!sleepAllowed(lineOf(node))) {
+                    findings.push({
+                        file,
+                        line: lineOf(node),
+                        rule: "forbidden-sleep",
+                        function: enclosingFunction(node),
+                        message: `${name}(): use an explicit condition/polling wait instead of a fixed delay`,
+                    });
+                }
             }
             if (
                 name === "check" &&

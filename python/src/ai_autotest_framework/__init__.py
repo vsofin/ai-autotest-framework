@@ -18,6 +18,7 @@ from .app_source import (
     scan_unit_requirement_refs,
 )
 from .baseline import check_ratchet, read_baseline, update_baseline
+from .nested import NestedTable, click_js, compact_text, norm_text, pick_option
 from .cli_options import option_flag, option_string, parse_cli_options
 from .code_lint import analyze_code, code_lint_command, format_findings
 from .codegen import (
@@ -146,7 +147,8 @@ from .testid_gate import (
     refresh_legacy,
     write_test_id_policy,
 )
-from .text import diff_line, normalize_eol, same_text
+from .fixes import fix_standalone_targets
+from .text import diff_line, normalize_eol, same_generated_text, same_text
 from .text_model import (
     create_text_model_source,
     format_text_model_table,
@@ -180,9 +182,14 @@ try:
 
     __version__ = _metadata_version("ai-autotest-framework")
 except Exception:  # source checkout without installed metadata
-    __version__ = "0.7.0"
+    __version__ = "0.8.0"
 
 __all__ = [
+    "NestedTable",
+    "click_js",
+    "compact_text",
+    "norm_text",
+    "pick_option",
     "CONFIG_NAMES",
     "Data",
     "GENERATORS",
@@ -308,6 +315,8 @@ __all__ = [
     "results_command",
     "run_core_check",
     "same_text",
+    "same_generated_text",
+    "fix_standalone_targets",
     "scan_requirement_refs",
     "scan_unit_requirement_refs",
     "slug",

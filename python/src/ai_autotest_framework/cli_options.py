@@ -17,6 +17,7 @@ _VALUELESS_FLAGS = {
     "check",
     "strict",
     "warnings-as-errors",
+    "fix-standalone",
 }
 
 

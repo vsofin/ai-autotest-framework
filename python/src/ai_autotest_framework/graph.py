@@ -165,6 +165,16 @@ def parse_graph_file(
                 data = _parse_data_token(raw_data, where, problems, generators) if raw_data is not None else None
                 current_edge_step["expects"].append({"text": text, "override": explicit_id, "data": data})
                 continue
+            if trimmed.lower().startswith("save:"):
+                if current_edge_step is None:
+                    problems.append(f"{where}: save without a preceding step")
+                    continue
+                key = trimmed.split(":", 1)[1].strip()
+                if not key or any(ch.isspace() for ch in key):
+                    problems.append(f"{where}: save requires a non-empty state key")
+                else:
+                    current_edge_step["save"] = key
+                continue
             meta = re.match(r"^([a-z][a-z-]*):\s*(.*)$", trimmed, re.IGNORECASE)
             if meta:
                 key, value = meta.group(1).lower(), meta.group(2).strip()

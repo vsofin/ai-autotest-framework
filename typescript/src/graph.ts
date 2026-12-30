@@ -164,6 +164,16 @@ export function parseGraphFile(
                 (currentEdgeStep.expects as RawExpectation[]).push({ text, override: id, data });
                 continue;
             }
+            if (/^save:/i.test(trimmed)) {
+                if (!currentEdgeStep) {
+                    problems.push(where + ": save without a preceding step");
+                    continue;
+                }
+                const key = trimmed.slice(trimmed.indexOf(":") + 1).trim();
+                if (!key || /\s/.test(key)) problems.push(where + ": save requires a non-empty state key");
+                else currentEdgeStep.save = key;
+                continue;
+            }
             const meta = /^([a-z][a-z-]*):\s*(.*)$/i.exec(trimmed);
             if (meta) {
                 const key = meta[1].toLowerCase();

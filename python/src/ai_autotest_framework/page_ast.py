@@ -108,8 +108,36 @@ def _has_assertion_decorator(node: ast.AST) -> bool:
     return any(_is_assertion_decorator(item) for item in getattr(node, "decorator_list", []))
 
 
-def extract_assertion_helpers(source_text: str) -> set[str]:
-    """Names of functions/methods decorated with ``@assertion`` in a module."""
+def _alias_target(node: ast.AST | None, known: set[str]) -> bool:
+    if isinstance(node, ast.Call):
+        func = node.func
+        return (isinstance(func, ast.Name) and func.id == "assertion") or (
+            isinstance(func, ast.Attribute) and func.attr == "assertion"
+        )
+    if isinstance(node, ast.Name):
+        return node.id in known or node.id == "assertion"
+    return False
+
+
+def _aliases(tree: ast.Module, known: set[str]) -> set[str]:
+    result: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            targets: list[ast.AST] = list(statement.targets)
+            value: ast.AST | None = statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+            value = statement.value
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) and _alias_target(value, known | result):
+                result.add(target.id)
+    return result
+
+
+def extract_assertion_helpers(source_text: str, known: set[str] | None = None) -> set[str]:
+    """Names of functions/methods decorated with ``@assertion`` and their aliases."""
     try:
         tree = ast.parse(source_text)
     except SyntaxError:
@@ -123,11 +151,19 @@ def extract_assertion_helpers(source_text: str) -> set[str]:
             for child in statement.body:
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and _has_assertion_decorator(child):
                     result.add(child.name)
+    base = set(known or ())
+    # fixed point: aliases may refer to earlier aliases in the same module
+    changed = True
+    while changed:
+        added = _aliases(tree, base | result)
+        changed = bool(added - result)
+        result.update(added)
     return result
 
 
 def load_assertion_helpers(dirs: list[str] | tuple[str, ...] | None) -> set[str]:
-    """Collect ``@assertion`` helper names from Page Object helper directories."""
+    """Collect ``@assertion`` helper names (including module aliases)."""
+    sources: list[str] = []
     result: set[str] = set()
     for directory in dirs or []:
         for file in walk_files(str(directory), ".py"):
@@ -135,7 +171,16 @@ def load_assertion_helpers(dirs: list[str] | tuple[str, ...] | None) -> set[str]
                 text = Path(file).read_text(encoding="utf-8")
             except OSError:
                 continue
+            sources.append(text)
             result.update(extract_assertion_helpers(text))
+    changed = True
+    while changed:
+        changed = False
+        for text in sources:
+            added = extract_assertion_helpers(text, result) - result
+            if added:
+                result.update(added)
+                changed = True
     return result
 
 

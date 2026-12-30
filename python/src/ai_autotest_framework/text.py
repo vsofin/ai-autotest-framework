@@ -14,9 +14,21 @@ def normalize_eol(text: str) -> str:
     return re.sub(r"\r\n?", "\n", text)
 
 
+def _trim_trailing_blank_lines(text: str) -> str:
+    lines = normalize_eol(text).split("\n")
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    return "\n".join(lines)
+
+
 def same_text(actual: str | None, expected: str) -> bool:
     """True if `actual` is present and matches `expected` regardless of EOL."""
     return actual is not None and normalize_eol(actual) == normalize_eol(expected)
+
+
+def same_generated_text(actual: str | None, expected: str) -> bool:
+    """Compare generated artifacts ignoring EOL and trailing blank lines (backlog M-03)."""
+    return actual is not None and _trim_trailing_blank_lines(actual) == _trim_trailing_blank_lines(expected)
 
 
 def diff_line(actual: str | None, expected: str) -> str:

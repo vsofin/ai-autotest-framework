@@ -50,6 +50,8 @@ export interface ModelStep {
     text: string;
     id?: string | null;
     data?: unknown;
+    /// State key that receives the action return value (`save: <key>`).
+    save?: string | null;
     expects: ModelExpectation[];
 }
 
@@ -263,6 +265,8 @@ export interface UtrObligationConfig {
     /// Built-in obligation pattern set: English (default), Russian, or auto
     /// (follow `lint.ruleset`).
     obligationRuleset?: "en" | "ru" | "ru-utr" | "auto";
+    /// Require alternatives to be proved by distinct step/expectation parts.
+    strictBranchCoverage?: boolean;
     /// Branch detection patterns.
     branchContextPattern?: RegExp;
     conditionalBranchPattern?: RegExp;

@@ -216,7 +216,10 @@ def model_text(model: dict[str, Any]) -> str:
             f" | roles: {','.join(item.get('roles') or []) or '-'} | path: {path or '-'}"
         )
         for step in item.get("steps", []):
-            lines.append(f"  step {step.get('id')} | {step.get('text')} | data: {step.get('data') or '-'}")
+            save_part = f" | save: {step['save']}" if step.get("save") else ""
+            lines.append(
+                f"  step {step.get('id')} | {step.get('text')} | data: {step.get('data') or '-'}{save_part}"
+            )
             for exp in step.get("expects", []):
                 lines.append(
                     f"    expect {exp.get('id')} | {exp.get('text')}"
@@ -276,8 +279,10 @@ def diff_models(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[st
             if not prev:
                 result["steps"]["added"].append({"case": case_id, "id": step_id, "text": step.get("text")})
                 continue
-            if (prev.get("text") or "") != (step.get("text") or "") or (prev.get("data") or None) != (
-                step.get("data") or None
+            if (
+                (prev.get("text") or "") != (step.get("text") or "")
+                or (prev.get("data") or None) != (step.get("data") or None)
+                or (prev.get("save") or None) != (step.get("save") or None)
             ):
                 result["steps"]["changed"].append({"case": case_id, "id": step_id, "before": prev, "after": step})
             before_expects = {key_of(exp): exp for exp in prev.get("expects", [])}
@@ -329,6 +334,7 @@ def diff_models(before: dict[str, Any] | None, after: dict[str, Any]) -> dict[st
                     "text": step.get("text"),
                     "id": step.get("id"),
                     "data": step.get("data"),
+                    "save": step.get("save"),
                     "expects": [
                         {"text": exp.get("text"), "id": exp.get("id"), "data": exp.get("data")}
                         for exp in (step.get("expects") or [])
@@ -433,9 +439,12 @@ def format_diff(diff: dict[str, Any]) -> str:
     for item in diff["steps"]["removed"]:
         lines.append(f"− step {item['case']}/{item['id']}: {item['text']}")
     for item in diff["steps"]["changed"]:
+        save_before = item["before"].get("save") or "-"
+        save_after = item["after"].get("save") or "-"
+        save_note = f", save {save_before} → {save_after}" if save_before != save_after else ""
         lines.append(
             f'~ step {item["case"]}/{item["id"]}: "{item["before"].get("text")}" → '
-            f'"{item["after"].get("text")}", data {item["before"].get("data") or "-"} → {item["after"].get("data") or "-"}'
+            f'"{item["after"].get("text")}", data {item["before"].get("data") or "-"} → {item["after"].get("data") or "-"}{save_note}'
         )
     for item in diff["expects"]["added"]:
         lines.append(f"+ expectation {item['case']}/{item['step']}/{item['id']}: {item['text']}")

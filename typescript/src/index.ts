@@ -77,3 +77,6 @@ export * from "./manifest.js";
 export * from "./results.js";
 export * from "./runner.js";
 export { analyzeCode, codeLintCommand, formatFindings, type CodeLintFinding } from "./code-lint.js";
+export * from "./fixes.js";
+
+export { NestedTable, clickJs, compactText, normText, pickOption } from "./nested.js";

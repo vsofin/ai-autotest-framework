@@ -210,7 +210,8 @@ export function modelText(model: TestModel): string {
                 ` | roles: ${(item.roles ?? []).join(",") || "-"} | path: ${path || "-"}`,
         );
         for (const step of item.steps ?? []) {
-            lines.push(`  step ${step.id} | ${step.text} | data: ${step.data ?? "-"}`);
+            const savePart = step.save ? " | save: " + step.save : "";
+            lines.push("  step " + step.id + " | " + step.text + " | data: " + (step.data ?? "-") + savePart);
             for (const expect of step.expects ?? []) {
                 lines.push(
                     `    expect ${expect.id} | ${expect.text}` +
@@ -294,7 +295,11 @@ export function diffModels(before: TestModel | null, after: TestModel) {
                 result.steps.added.push({ case: id, id: stepId, text: step.text });
                 continue;
             }
-            if ((prev.text ?? "") !== (step.text ?? "") || (prev.data ?? null) !== (step.data ?? null)) {
+            if (
+                (prev.text ?? "") !== (step.text ?? "") ||
+                (prev.data ?? null) !== (step.data ?? null) ||
+                (prev.save ?? null) !== (step.save ?? null)
+            ) {
                 result.steps.changed.push({ case: id, id: stepId, before: prev, after: step });
             }
             const beforeExpects = new Map(prev.expects.map((e) => [keyOf(e), e] as const));
@@ -337,6 +342,7 @@ export function diffModels(before: TestModel | null, after: TestModel) {
                 text: step.text,
                 id: step.id ?? null,
                 data: step.data ?? null,
+                save: step.save ?? null,
                 expects: (step.expects ?? []).map((exp) => ({
                     text: exp.text,
                     id: exp.id ?? null,
@@ -416,8 +422,11 @@ export function formatDiff(diff: ReturnType<typeof diffModels>): string {
     for (const item of diff.steps.added) lines.push(`+ step ${item.case}/${item.id}: ${item.text}`);
     for (const item of diff.steps.removed) lines.push(`− step ${item.case}/${item.id}: ${item.text}`);
     for (const item of diff.steps.changed) {
+        const saveBefore = item.before.save ?? "-";
+        const saveAfter = item.after.save ?? "-";
+        const saveNote = saveBefore !== saveAfter ? ", save " + saveBefore + " → " + saveAfter : "";
         lines.push(
-            `~ step ${item.case}/${item.id}: "${item.before.text}" → "${item.after.text}", data ${item.before.data ?? "-"} → ${item.after.data ?? "-"}`,
+            `~ step ${item.case}/${item.id}: "${item.before.text}" → "${item.after.text}", data ${item.before.data ?? "-"} → ${item.after.data ?? "-"}${saveNote}`,
         );
     }
     for (const item of diff.expects.added) lines.push(`+ expectation ${item.case}/${item.step}/${item.id}: ${item.text}`);

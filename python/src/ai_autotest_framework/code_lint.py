@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -80,10 +81,20 @@ def _own_nodes(node: ast.AST):
 
 
 class _Inspector(ast.NodeVisitor):
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, lines: list[str] | None = None) -> None:
         self.path = path
+        self.lines = lines or []
         self.findings: list[dict[str, Any]] = []
         self._scope: list[tuple[str, str | None]] = []
+
+    def _sleep_allowed(self, line: int) -> bool:
+        if not self.lines:
+            return False
+        same_line = self.lines[line - 1] if 0 <= line - 1 < len(self.lines) else ""
+        if re.search(r"#\s*atf:\s*allow-sleep\b", same_line, re.I):
+            return True
+        previous = self.lines[line - 2] if 0 <= line - 2 < len(self.lines) else ""
+        return re.match(r"^\s*#\s*atf:\s*allow-sleep\b", previous, re.I) is not None
 
     def _function_name(self) -> str:
         if not self._scope:
@@ -127,6 +138,9 @@ class _Inspector(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         name = _call_name(node)
         if name in _SLEEP_CALLS:
+            if self._sleep_allowed(node.lineno):
+                self.generic_visit(node)
+                return
             self.findings.append(
                 {
                     "file": str(self.path),
@@ -164,7 +178,7 @@ def _inspect_file(path: Path) -> list[dict[str, Any]]:
                 "message": f"syntax error: {error.msg}",
             }
         ]
-    inspector = _Inspector(path)
+    inspector = _Inspector(path, source.splitlines())
     inspector.visit(tree)
     return inspector.findings
 

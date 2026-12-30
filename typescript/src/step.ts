@@ -18,6 +18,8 @@ export interface CaseStepData {
     text: string;
     id?: string;
     data?: unknown;
+    /// State key receiving the action return value (`save: <key>`).
+    save?: string;
     expects: Array<{
         text: string;
         id?: string;
@@ -47,7 +49,7 @@ export interface CaseChainData {
     segments: CaseSegmentData[];
 }
 
-export type StepBody = (context: { page: any; [key: string]: unknown }, data?: any) => Promise<void> | void;
+export type StepBody = (context: { page: any; [key: string]: unknown }, data?: any) => Promise<unknown> | unknown;
 
 /// Mark a reusable Page Object helper as assertion-bearing for static analysis.
 /// The TypeScript analyzer recognizes `@assertion` decorators / `assertion(fn)`
@@ -244,7 +246,13 @@ export async function runCase(data: CaseData, context: RunCaseContext): Promise<
             const action = actions.get(key);
             if (!action) throw new NotImplemented(key);
             await runStep(context.step, modelStep.text, async () => {
-                await action(pageContext, resolveData(modelStep.data, pageContext.state as Record<string, unknown>));
+                const result = await action(
+                    pageContext,
+                    resolveData(modelStep.data, pageContext.state as Record<string, unknown>),
+                );
+                if (modelStep.save) {
+                    (pageContext.setState as (key: string, value: unknown) => unknown)(modelStep.save, result);
+                }
             });
             for (const expectation of modelStep.expects ?? []) {
                 const checkKey = expectation.id ?? slug(expectation.text);
@@ -291,7 +299,13 @@ export async function runChain(data: CaseChainData, context: RunCaseContext): Pr
                     const action = actions.get(key);
                     if (!action) throw new NotImplemented(key);
                     await runStep(context.step, modelStep.text, async () => {
-                        await action(segmentContext, resolveData(modelStep.data, segmentContext.state as Record<string, unknown>));
+                        const result = await action(
+                            segmentContext,
+                            resolveData(modelStep.data, segmentContext.state as Record<string, unknown>),
+                        );
+                        if (modelStep.save) {
+                            (segmentContext.setState as (key: string, value: unknown) => unknown)(modelStep.save, result);
+                        }
                     });
                     for (const expectation of modelStep.expects ?? []) {
                         const checkKey = expectation.id ?? slug(expectation.text);

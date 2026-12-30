@@ -20,6 +20,7 @@
 //
 //   ## tc1: <description> [REQ-A-01, REQ-A-02] @tag
 //   - <step text> [#explicit-id] [| "literal" or Data.fn(...)]
+//     save: <state key>                 # optional, stores the action return value
 //     => <expectation text> [#explicit-id] [REQ-A-01] [| "literal" or Data.fn(...)]
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -59,6 +60,23 @@ function dataCallName(text: string): string | null {
     return DATA_CALL_RE.exec(text.trim())?.[1] ?? null;
 }
 
+function dataCallNames(value: unknown): string[] {
+    if (typeof value === "string") {
+        const name = dataCallName(value);
+        return name ? [name] : [];
+    }
+    if (Array.isArray(value)) return value.flatMap((item) => dataCallNames(item));
+    if (value && typeof value === "object") {
+        return Object.values(value as Record<string, unknown>).flatMap((item) => dataCallNames(item));
+    }
+    return [];
+}
+
+/// True when a data token or any nested JSON string is a `Data.<gen>(...)` call.
+export function containsDataCall(value: unknown): boolean {
+    return dataCallNames(value).length > 0;
+}
+
 /// Parse the data value after ` | `: a JSON string, `Data.<gen>(...)` or a bare literal.
 export function parseDataToken(
     raw: string,
@@ -71,7 +89,11 @@ export function parseDataToken(
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
         // A token that starts with `{` or `[` is always a JSON object or array.
         try {
-            return JSON.parse(trimmed);
+            const parsed: unknown = JSON.parse(trimmed);
+            for (const name of dataCallNames(parsed)) {
+                if (!generators.has(name)) problems.push(`${where}: unknown data generator Data.${name}`);
+            }
+            return parsed;
         } catch {
             problems.push(`${where}: invalid structured data ${trimmed}`);
             return trimmed;
@@ -327,6 +349,17 @@ export function parseTextModelFile(
             continue;
         }
 
+        if (/^save:/i.test(trimmed)) {
+            if (!currentStep) {
+                problems.push(`${where}: save without a preceding step`);
+                continue;
+            }
+            const key = trimmed.slice(trimmed.indexOf(":") + 1).trim();
+            if (!key || /\s/.test(key)) problems.push(`${where}: save requires a non-empty state key`);
+            else (currentStep as { save?: string }).save = key;
+            continue;
+        }
+
         // Case-level overrides: `role:`, `tags:`, `path:`.
         const caseMeta = /^(roles?|tags|path|standalone|link-only|link_only):\s*(.*)$/i.exec(trimmed);
         if (caseMeta) {
@@ -544,6 +577,7 @@ export function parseTextModelFile(
                 text: s.text,
                 id: stepId,
                 data: s.data,
+                ...((s as { save?: string }).save ? { save: (s as { save?: string }).save } : {}),
                 expects,
             };
         });
@@ -904,6 +938,7 @@ export function formatTextModelTable(table: ModelTable, cases: readonly ModelCas
             const idPart = step.id && step.id !== autoKey ? ` #${step.id}` : "";
             const dataPart = step.data !== null && step.data !== undefined ? ` | ${formatDataToken(step.data)}` : "";
             lines.push(`- ${step.text}${idPart}${dataPart}`);
+            if (step.save) lines.push(`  save: ${step.save}`);
 
             for (const exp of step.expects) {
                 const autoCheckKey = autoChecks.keys[cIdx++];
