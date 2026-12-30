@@ -144,6 +144,7 @@ def parse_text_model_file(
     table_kind = ""
     table_route = ""
     table_graph = ""
+    table_page_object = ""
     roles: list[str] = []
     table_tags: list[str] = []
     states: list[dict[str, str]] = []
@@ -205,7 +206,7 @@ def parse_text_model_file(
             continue
 
         if current_case is None:
-            meta = re.match(r"^([a-z]+):\s*(.*)$", trimmed, re.IGNORECASE)
+            meta = re.match(r"^([a-z][a-z0-9_-]*):\s*(.*)$", trimmed, re.IGNORECASE)
             if meta:
                 key = meta.group(1).lower()
                 val = meta.group(2).strip()
@@ -221,6 +222,8 @@ def parse_text_model_file(
                     table_route = val.strip()
                 elif key in ("graph", "graph-id", "graph_id"):
                     table_graph = val.strip()
+                elif key in ("page-object", "page_object", "pageobject"):
+                    table_page_object = val.strip()
                 elif key in ("role", "roles"):
                     roles = [item.strip().lower() for item in val.split(",") if item.strip()]
                 elif key == "tags":
@@ -412,6 +415,8 @@ def parse_text_model_file(
         table["route"] = table_route
     if table_graph:
         table["graphDeclared"] = table_graph
+    if table_page_object:
+        table["pageObject"] = table_page_object
 
     action_index = 0
     check_index = 0
@@ -506,6 +511,29 @@ def load_text_model_dir(
         seen_tables.add(table["id"])
         tables.append(table)
         cases.extend(parsed["cases"])
+
+    tables_by_id = {table["id"]: table for table in tables}
+    for table in tables:
+        target = table.get("pageObject")
+        if not target:
+            continue
+        if target not in tables_by_id:
+            problems.append(f'{table["id"]}: page-object refers to unknown table "{target}"')
+            continue
+        if target == table["id"]:
+            problems.append(f'{table["id"]}: page-object cannot refer to itself')
+            continue
+        seen: set[str] = {table["id"]}
+        current = target
+        while current in tables_by_id:
+            if current in seen:
+                problems.append(f'{table["id"]}: page-object chain has a cycle')
+                break
+            seen.add(current)
+            next_target = tables_by_id[current].get("pageObject")
+            if not next_target:
+                break
+            current = str(next_target)
 
     graph_files = sorted((p for p in path.iterdir() if p.is_file() and p.name.endswith(".graph.md")), key=lambda p: p.name)
     graphs: list[dict[str, Any]] = []
@@ -696,6 +724,8 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
         lines.append(f"route: {table['route']}")
     if table.get("graphDeclared"):
         lines.append(f"graph: {table['graphDeclared']}")
+    if table.get("pageObject"):
+        lines.append(f"page-object: {table['pageObject']}")
     if table.get("sheet") and table.get("roles") and table["sheet"] != table["roles"][0]:
         lines.append(f"sheet: {table['sheet']}")
     if table.get("roles"):

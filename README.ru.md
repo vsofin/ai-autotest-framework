@@ -377,7 +377,7 @@ npx atf code-lint --json
 - `weak-literal-check` — `check`, который ищет только литерал-метку (`"x" in value`, `value.includes("x")`, `toContainText("x")`), а не фактическое значение поля или состояния.
 - `unreadable-file` — Page Object, который линтер не может прочитать или разобрать.
 
-Код выхода 1, если есть хотя бы одна находка. `lint.code.allow` в конфигурации проекта подавляет записи по пути относительно `pagesDir`, при необходимости — по конкретной функции:
+Код выхода 1, если есть хотя бы одна находка. `paths.pageHelperDirs` добавляет каталоги переиспользуемых helper-модулей в скан; они также просматриваются на наличие `@assertion`-хелперов. `lint.code.allow` в конфигурации проекта подавляет записи по пути относительно `pagesDir` или каталога helper-модулей, при необходимости — по конкретной функции:
 
 ```js
 lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
@@ -389,10 +389,15 @@ lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
 
 - `runtime.buildFixture` / `runtime.apiFixture` дают `ctx.build` / `ctx.api`.
 - `runtime.assertions` подключает `ctx.softAssert(cond, options)` и `ctx.knownBug(bugs, options)`. Без провайдера `softAssert` ведёт себя как `assert`, а `knownBug` ничего не подавляет; с провайдером обязателен `build`.
-- `ctx.waitUntil(predicate, { timeout, interval, msg })` опрашивает предикат до истинного значения; `ctx.trackCleanup(callback)` (или `trackCleanup(ctx, callback)`) регистрирует очистку, которая выполняется в обратном порядке (LIFO) после `runCase` / `runChain`, даже если шаг упал.
+- `ctx.waitUntil(predicate, { timeout, interval, msg })` опрашивает предикат до истинного значения; `ctx.waitFor(target, { state, timeout })` ждёт CSS-селектор, locator Playwright или предикат (также экспортируется как `waitFor(pageOrCtx, target, options)`, `timeout` и `interval` — в секундах); `ctx.trackCleanup(callback)` (или `trackCleanup(ctx, callback)`) регистрирует очистку, которая выполняется в обратном порядке (LIFO) после `runCase` / `runChain`, даже если шаг упал.
+- `ctx.state` — общий словарь на весь case/chain (`ctx.setState(key, value)` / `ctx.getState(key, fallback)`); все сегменты цепочки видят один и тот же объект.
 - Данные шага после `|` могут быть JSON-объектом или массивом (`| {"timeout": 10}`); токен, начинающийся с `{` или `[`, обязан быть валидным JSON.
 
-`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, либо `false`, чтобы отключить) генерирует функции `open-menu-*`, `open-page-*` и `page-*-opened` по метаданным узла (`url`, `menu`); хелперы импортируются из `runtime.graphImport` (по умолчанию — точка входа рантайма пакета). Сгенерированный graph Page Object несёт отпечаток `atf-generated-sha256`: `generate` перезаписывает его, пока файл не меняли руками, ручные правки сохраняет, а `verify` сообщает о расхождении.
+`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, `readySelectors`, `readyTimeout`, либо `false`, чтобы отключить) генерирует функции `open-menu-*`, `open-page-*` и `page-*-opened` по метаданным узла (`url`, `menu`, `ready`); хелперы импортируются из `runtime.graphImport` (по умолчанию — точка входа рантайма пакета). Узел может задать `ready: <селектор>` (или `readySelectors` в конфигурации — он имеет приоритет); сгенерированная навигация ждёт этот селектор после открытия страницы, `readyTimeout` — в секундах (по умолчанию 10). Сгенерированный graph Page Object несёт отпечаток `atf-generated-sha256`: `generate` перезаписывает его, пока файл не меняли руками, ручные правки сохраняет, а `verify` сообщает о расхождении.
+
+По умолчанию у каждой таблицы свой Page Object; `page-object: <table-id>` в заголовке таблицы позволяет нескольким таблицам модели использовать один файл Page Object (например, когда на одной странице UI две таблицы). Переиспользуемые методы helper-модулей можно помечать `@assertion` (TypeScript) или `@assertion` из `ai_autotest_framework.runtime` (Python), а обычную функцию TypeScript — обёрткой `const helper = assertion(fn)`. Для вызовов методов (`obj.method()`) засчитываются только явно помеченные хелперы, поэтому имя метода случайно не совпадёт с функцией того же файла. `paths.pageHelperDirs` указывает, где искать такие модули. Page Object с динамической регистрацией ключей может объявить `PAGE_ACTIONS` / `PAGE_CHECKS` (массив или ключи объекта), чтобы для них не дописывались стабы и не возникал drift; ключ манифеста, которого нет в модели, по-прежнему репортится как лишний.
+
+Извлечение obligations из UTR игнорирует inline-код и литералы в кавычках (`disabled`, `hidden` в UI-подписях не создают обязательств) и поддерживает `utr.ignorePatterns` для дополнительных проектных терминов. Термины ветвлений по-прежнему берутся из исходного текста, поэтому альтернативы в кавычках остаются доказуемыми.
 
 Дубликаты кодов требований — ошибка во всех командах, а не только в `atf check`.
 ## Документы требований

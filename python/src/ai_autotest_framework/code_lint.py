@@ -170,22 +170,45 @@ def _inspect_file(path: Path) -> list[dict[str, Any]]:
 
 
 def analyze_code(config: dict[str, Any]) -> list[dict[str, Any]]:
-    pages_dir = Path(config["paths"]["pagesDir"])
-    if not pages_dir.exists():
-        return []
+    paths = config.get("paths") or {}
+    pages_dir = Path(paths["pagesDir"])
+    scan_dirs = [pages_dir, *(Path(item) for item in (paths.get("pageHelperDirs") or []))]
     lint_cfg = ((config.get("lint") or {}).get("code") or {}) if isinstance(config.get("lint"), dict) else {}
     allow = {str(item) for item in (lint_cfg.get("allow") or [])}
+    # Candidate allow paths of every scanned file: relative to each directory
+    # that contains it and to `pagesDir`. All candidates are collected before
+    # the first visit, so a helper directory nested in `pagesDir` keeps both.
+    candidates_by_file: dict[Path, list[str]] = {}
+
+    def add_candidate(path: Path, candidate: str) -> None:
+        entries = candidates_by_file.setdefault(path, [])
+        if candidate not in entries:
+            entries.append(candidate)
+
+    for scan_dir in scan_dirs:
+        if not scan_dir.exists():
+            continue
+        for file in walk_files(str(scan_dir), ".py"):
+            path = Path(file).resolve()
+            try:
+                add_candidate(path, path.relative_to(scan_dir.resolve()).as_posix())
+            except ValueError:
+                add_candidate(path, path.name)
+    if pages_dir.exists():
+        for path in list(candidates_by_file):
+            try:
+                add_candidate(path, path.relative_to(pages_dir.resolve()).as_posix())
+            except ValueError:
+                pass
     findings: list[dict[str, Any]] = []
-    for file in walk_files(str(pages_dir), ".py"):
-        path = Path(file)
-        try:
-            relative = path.resolve().relative_to(pages_dir.resolve()).as_posix()
-        except ValueError:
-            relative = path.name
+    for path, candidates in candidates_by_file.items():
         for item in _inspect_file(path):
             function = item.get("function") or ""
             # `lint.code.allow` entries are `<path>` (whole file) or `<path>:<function>`.
-            if relative in allow or (function and f"{relative}:{function}" in allow):
+            if any(
+                candidate in allow or (function and f"{candidate}:{function}" in allow)
+                for candidate in candidates
+            ):
                 continue
             findings.append(item)
     return findings

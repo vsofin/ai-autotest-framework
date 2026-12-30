@@ -19,6 +19,7 @@ import { dirname, resolve } from "node:path";
 
 import { graphPageForCase, graphPageId, modelGraphs, routeKeysByCase } from "./graph.js";
 import { keyOf } from "./keys.js";
+import { loadAssertionHelpers, pageObjectId } from "./page-ast.js";
 import { diffLine, sameText } from "./text.js";
 import { readDeferred, readEpicCatalog, readRequirements, readRetired } from "./requirements.js";
 import { implementedKeys, readModelJson } from "./coverage.js";
@@ -45,13 +46,14 @@ export function readRunResults(path: string): { generatedAt: string | null; requ
 }
 
 /// Build traceability and structural problems.
-export function buildTraceability({ requirements, model, deferred, results, retired, pagesDir }: {
+export function buildTraceability({ requirements, model, deferred, results, retired, pagesDir, pageHelperDirs }: {
     requirements: Map<string, any>;
     model: any;
     deferred: Set<string>;
     results: { generatedAt: string | null; requirements: Record<string, any> };
     retired: Map<string, string>;
     pagesDir: string;
+    pageHelperDirs?: readonly string[];
 }) {
     const links: Array<{ type: string; from: string; to: string }> = [];
     const problems: string[] = [];
@@ -81,19 +83,26 @@ export function buildTraceability({ requirements, model, deferred, results, reti
         if (known.has(code)) problems.push(`retired code ${code} is declared again in requirements documents`);
     }
 
+    const assertionHelpers = loadAssertionHelpers(pageHelperDirs);
+    const tablesById = new Map<string, any>((model?.tables ?? []).map((table: any) => [table.id, table]));
     const pageKeys = new Map<string, { action: Set<string>; check: Set<string> }>();
     for (const table of model?.tables ?? []) {
-        pageKeys.set(table.id, implementedKeys(readPageText(pagesDir, table.id)));
+        const pageId = pageObjectId(table.id, tablesById);
+        if (!pageKeys.has(pageId)) {
+            pageKeys.set(pageId, implementedKeys(readPageText(pagesDir, pageId), assertionHelpers));
+        }
+        pageKeys.set(table.id, pageKeys.get(pageId) as { action: Set<string>; check: Set<string> });
     }
     for (const graph of modelGraphs(model)) {
         const graphStem = graphPageId(graph);
-        pageKeys.set(graphStem, implementedKeys(readPageText(pagesDir, graphStem)));
+        pageKeys.set(graphStem, implementedKeys(readPageText(pagesDir, graphStem), assertionHelpers));
     }
     const routeKeys = routeKeysByCase(model);
 
     // Steps and expectations: the link to Page functions; a missing function is a gap.
     for (const item of model?.tc ?? []) {
         const page = pageKeys.get(item.table) ?? { action: new Set(), check: new Set() };
+        const pageName = pageObjectId(String(item.table), tablesById);
         for (const step of item.steps ?? []) {
             const stepId = `step:${item.id}#${keyOf(step)}`;
             links.push({ type: "has-step", from: `case:${item.id}`, to: stepId });
@@ -102,7 +111,7 @@ export function buildTraceability({ requirements, model, deferred, results, reti
                 links.push({ type: "implemented-by", from: stepId, to: `action:${actionKey}` });
             } else {
                 links.push({ type: "missing", from: stepId, to: `action:${actionKey}` });
-                gaps.push(`step ${item.id}/${actionKey} has no Page function in ${item.table}.ts`);
+                gaps.push(`step ${item.id}/${actionKey} has no Page function in ${pageName}.ts`);
             }
             for (const expect of step.expects ?? []) {
                 const expectId = `${stepId}/check#${keyOf(expect)}`;
@@ -112,7 +121,7 @@ export function buildTraceability({ requirements, model, deferred, results, reti
                     links.push({ type: "implemented-by", from: expectId, to: `check:${checkKey}` });
                 } else {
                     links.push({ type: "missing", from: expectId, to: `check:${checkKey}` });
-                    gaps.push(`expectation ${item.id}/${checkKey} has no check in ${item.table}.ts`);
+                    gaps.push(`expectation ${item.id}/${checkKey} has no check in ${pageName}.ts`);
                 }
             }
         }
@@ -212,6 +221,7 @@ export function collectTraceability(config: ProjectConfig) {
         results,
         retired,
         pagesDir: config.paths.pagesDir,
+        pageHelperDirs: config.paths.pageHelperDirs,
     });
 }
 

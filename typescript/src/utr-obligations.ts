@@ -122,13 +122,21 @@ function corpusHasTerm(corpus: string, term: string): boolean {
 }
 
 /// Terms around a bare "or" match: one closest meaningful word on each side.
-function orBranchTerms(text: string, pattern: RegExp): string[] {
+/// The marker is located in the masked text (literals do not create cues),
+/// while the words come from the original text at the same offsets, so quoted
+/// alternatives keep their own words as terms.
+function orBranchTerms(scanText: string, text: string, pattern: RegExp): string[] {
     const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
     const rx = new RegExp(pattern.source, flags);
-    const match = rx.exec(text);
+    const match = rx.exec(scanText);
     if (!match || match.index === undefined) return [];
-    const left = meaningfulTokens(text.slice(0, match.index));
-    const right = meaningfulTokens(text.slice(match.index + match[0].length));
+    // The marker itself, without the whitespace runs that may cover masked
+    // literals in `scanText`: the offsets stay valid in the original text.
+    const lead = match[0].length - match[0].trimStart().length;
+    const start = match.index + lead;
+    const end = start + match[0].trim().length;
+    const left = meaningfulTokens(text.slice(0, start));
+    const right = meaningfulTokens(text.slice(end));
     const terms: string[] = [];
     const leftTerm = adjacentTerm(left, left.length - 1, -1);
     const rightTerm = adjacentTerm(right, 0, 1);
@@ -138,11 +146,12 @@ function orBranchTerms(text: string, pattern: RegExp): string[] {
 }
 
 /// Terms after a conditional marker (`if`, `when`, `если`), capped so a long
-/// tail of the sentence does not become a checklist of unrelated words.
-function conditionTerms(text: string, pattern: RegExp): string[] {
+/// tail of the sentence does not become a checklist of unrelated words. The
+/// marker is located in the masked text; the words come from the original one.
+function conditionTerms(scanText: string, text: string, pattern: RegExp): string[] {
     const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
     const rx = new RegExp(pattern.source, flags);
-    const match = rx.exec(text);
+    const match = rx.exec(scanText);
     if (!match || match.index === undefined) return [];
     const tail = text.slice(match.index + match[0].length).split(/[,.;:]/)[0] ?? "";
     return meaningfulTokens(tail).slice(0, 2);
@@ -159,6 +168,28 @@ const BOUNDARY_GENERIC_SIGNAL = word(
     "exceed(?:s|ed)?|limit(?:s|ed)?|boundary|more|less|greater|fewer|empty|zero|0|maximum|max|minimum|min",
 );
 
+/// Blank code spans, quoted literals and ignored fragments, preserving offsets.
+function maskSpans(text: string, patterns: readonly RegExp[]): string {
+    const chars = text.split("");
+    for (const raw of patterns) {
+        const flags = raw.flags.includes("g") ? raw.flags : `${raw.flags}g`;
+        let rx: RegExp;
+        try {
+            rx = new RegExp(raw.source, flags);
+        } catch {
+            continue;
+        }
+        for (const match of text.matchAll(rx)) {
+            const start = match.index ?? 0;
+            const end = start + match[0].length;
+            for (let index = start; index < end; index += 1) {
+                if (chars[index] !== "\n") chars[index] = " ";
+            }
+        }
+    }
+    return chars.join("");
+}
+
 /// Extract testing obligations from UTR requirement text (Level 2).
 export function extractObligations(text: string, config?: UtrObligationConfig): Obligation[] {
     const obligations: Obligation[] = [];
@@ -170,11 +201,17 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
         ...(config?.boundaryPatterns ?? BASE_BOUNDARY_PATTERNS),
         ...(config?.extraBoundaryPatterns ?? []),
     ];
+    const quotedRaw = config?.quotedPattern ?? QUOTED_PATTERN;
+    const scanText = maskSpans(text, [
+        /`[^`]*`/g,
+        quotedRaw,
+        ...(config?.ignorePatterns ?? []),
+    ]);
 
     let foundNegative = false;
     for (const rx of negativePatterns) {
         rx.lastIndex = 0;
-        const m = rx.exec(text);
+        const m = rx.exec(scanText);
         if (m && !foundNegative) {
             foundNegative = true;
             obligations.push({ kind: "negative", cue: m[0].trim(), covered: false });
@@ -185,7 +222,7 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
     for (const rawRx of boundaryPatterns) {
         const flags = rawRx.flags.includes("g") ? rawRx.flags : `${rawRx.flags}g`;
         const rx = new RegExp(rawRx.source, flags);
-        for (const m of text.matchAll(rx)) {
+        for (const m of scanText.matchAll(rx)) {
             const start = m.index ?? 0;
             candidates.push({ start, end: start + m[0].length, cue: m[0].trim() });
         }
@@ -203,21 +240,20 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
         obligations.push({ kind: "boundary", cue: span.cue, covered: false });
     }
 
-    const quotedRaw = config?.quotedPattern ?? QUOTED_PATTERN;
     const quotedRx = new RegExp(
         quotedRaw.source,
         quotedRaw.flags.includes("g") ? quotedRaw.flags : `${quotedRaw.flags}g`,
     );
     const quoted = [...text.matchAll(quotedRx)].map((m) => m[1].trim());
     const orPattern = config?.orPattern ?? OR_PATTERN;
-    const hasOr = testPattern(orPattern, text);
-    const hasBranchContext = testPattern(config?.branchContextPattern ?? BRANCH_CONTEXT, text);
+    const hasOr = testPattern(orPattern, scanText);
+    const hasBranchContext = testPattern(config?.branchContextPattern ?? BRANCH_CONTEXT, scanText);
     const condRx = config?.conditionalBranchPattern ?? CONDITIONAL_BRANCH;
     condRx.lastIndex = 0;
-    const condMatch = condRx.exec(text);
+    const condMatch = condRx.exec(scanText);
 
     if (hasOr) {
-        const terms = orBranchTerms(text, orPattern);
+        const terms = orBranchTerms(scanText, text, orPattern);
         obligations.push({
             kind: "branches",
             cue: quoted.length >= 2 ? quoted.slice(0, 4).join(" / ") : 'alternative "or"',
@@ -227,7 +263,7 @@ export function extractObligations(text: string, config?: UtrObligationConfig): 
     } else if (hasBranchContext && quoted.length >= 2) {
         obligations.push({ kind: "branches", cue: quoted.slice(0, 4).join(" / "), covered: false });
     } else if (condMatch) {
-        const terms = conditionTerms(text, condRx);
+        const terms = conditionTerms(scanText, text, condRx);
         obligations.push({
             kind: "branches",
             cue: `condition "${condMatch[0].trim().toLowerCase()}"`,

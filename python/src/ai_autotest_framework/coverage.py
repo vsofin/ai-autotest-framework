@@ -12,7 +12,7 @@ from .cli_options import parse_cli_options
 from .graph import graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
-from .page_ast import analyze_page_object
+from .page_ast import analyze_page_object, load_assertion_helpers, page_object_id
 from .requirements import epic_of, read_deferred, read_epic_catalog, read_requirements
 from .results import read_allure_results
 
@@ -24,9 +24,9 @@ def read_model_json(path: str) -> Any | None:
     return json.loads(file.read_text(encoding="utf-8"))
 
 
-def implemented_keys(text: str) -> dict[str, set[str]]:
+def implemented_keys(text: str, assertion_helpers: set[str] | None = None) -> dict[str, set[str]]:
     """Implemented keys of a Page Object module: `{action: set, check: set}`."""
-    analysis = analyze_page_object(text)
+    analysis = analyze_page_object(text, assertion_helpers)
     actions = {key for key, info in analysis["actions"].items() if info["status"] != "stub"}
     checks = {key for key, info in analysis["checks"].items() if info["status"] != "stub"}
     return {"action": actions, "check": checks}
@@ -36,14 +36,19 @@ def read_pages(
     pages_dir: str,
     tables: list[dict[str, Any]],
     graph_id: str | list[str] | None = None,
+    assertion_helpers: set[str] | None = None,
 ) -> dict[str, dict[str, set[str]]]:
     pages: dict[str, dict[str, set[str]]] = {}
+    tables_by_id = {table["id"]: table for table in tables}
     for table in tables:
-        pages[table["id"]] = implemented_keys(read_page_text(pages_dir, table["id"]))
+        page_id = page_object_id(table["id"], tables_by_id)
+        if page_id not in pages:
+            pages[page_id] = implemented_keys(read_page_text(pages_dir, page_id), assertion_helpers)
+        pages[table["id"]] = pages[page_id]
     ids = [graph_id] if isinstance(graph_id, str) else list(graph_id or [])
     for item_id in ids:
         if item_id:
-            pages[item_id] = implemented_keys(read_page_text(pages_dir, item_id))
+            pages[item_id] = implemented_keys(read_page_text(pages_dir, item_id), assertion_helpers)
     return pages
 
 
@@ -248,6 +253,7 @@ def collect(config: dict[str, Any], *, with_allure: bool = True) -> dict[str, An
         paths["pagesDir"],
         model.get("tables", []),
         [graph_page_id(graph) for graph in model_graphs(model)],
+        load_assertion_helpers(paths.get("pageHelperDirs") or []),
     )
     deferred = read_deferred(paths["deferred"])
     allure = read_allure_results(paths["allureDir"]) if with_allure else None

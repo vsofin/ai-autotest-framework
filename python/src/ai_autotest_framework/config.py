@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -33,7 +34,7 @@ def _snake_to_camel(name: str) -> str:
     return head + "".join(part[:1].upper() + part[1:] for part in tail)
 
 
-_USER_KEYED_MAPS = {"tableFixtures", "tableMarkers", "urlAliases"}
+_USER_KEYED_MAPS = {"tableFixtures", "tableMarkers", "urlAliases", "readySelectors"}
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MODULE_RE = re.compile(r"^\.*[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
@@ -79,6 +80,7 @@ def resolve_paths(paths: dict[str, Any]) -> dict[str, Any]:
     result.setdefault("modelJson", os.path.join(model, "model.json"))
     result.setdefault("baseline", os.path.join(model, "quality.baseline.json"))
     result.setdefault("testidAllowlist", os.path.join(model, "testid-allowlist.json"))
+    result.setdefault("pageHelperDirs", [])
     result.setdefault("knownIssues", os.path.join(model, "known-issues.json"))
     result.setdefault("retired", os.path.join(model, "retired.json"))
     result.setdefault("deferred", os.path.join(model, "deferred.json"))
@@ -111,6 +113,9 @@ def _absolutize(paths: dict[str, Any], base: str) -> dict[str, Any]:
         result[key] = absolute(result.get(key))
     result["testIdScanDirs"] = [
         os.path.abspath(os.path.join(base, directory)) for directory in paths.get("testIdScanDirs", [])
+    ]
+    result["pageHelperDirs"] = [
+        os.path.abspath(os.path.join(base, directory)) for directory in paths.get("pageHelperDirs", [])
     ]
     for key in (
         "modelDir",
@@ -213,6 +218,11 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
             raise ValueError(f"{where(f'paths.{key}')} must be a non-empty string")
     if not isinstance(paths.get("testIdScanDirs"), list):
         raise ValueError(f"{where('paths.testIdScanDirs')} must be an array of directories")
+    if "pageHelperDirs" in paths and (
+        not isinstance(paths["pageHelperDirs"], list)
+        or any(not isinstance(item, str) or not item for item in paths["pageHelperDirs"])
+    ):
+        raise ValueError(f"{where('paths.pageHelperDirs')} must be an array of directories")
     if not isinstance(config.get("roles"), list) or not config.get("roles"):
         raise ValueError(f"{where('roles')} must be a non-empty array")
     for role in config["roles"]:
@@ -280,6 +290,29 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
                             raise ValueError(
                                 f'{where(f"runtime.graphNavigation.urlAliases.{node_id}")} must be a string or array of strings'
                             )
+                if "readySelectors" in nav:
+                    selectors = nav["readySelectors"]
+                    if not isinstance(selectors, dict) or any(
+                        not isinstance(node_id, str)
+                        or not node_id
+                        or not isinstance(selector, str)
+                        or not selector.strip()
+                        for node_id, selector in selectors.items()
+                    ):
+                        raise ValueError(
+                            f'{where("runtime.graphNavigation.readySelectors")} must map node ids to non-empty selectors'
+                        )
+                if "readyTimeout" in nav:
+                    timeout = nav["readyTimeout"]
+                    if (
+                        not isinstance(timeout, (int, float))
+                        or isinstance(timeout, bool)
+                        or not math.isfinite(timeout)
+                        or timeout <= 0
+                    ):
+                        raise ValueError(
+                            f'{where("runtime.graphNavigation.readyTimeout")} must be a positive number'
+                        )
     lint_cfg = config.get("lint")
     if lint_cfg is not None:
         if not isinstance(lint_cfg, dict):
@@ -321,6 +354,22 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
         ):
             raise ValueError(f'{where("graph.maxLinks")} must be a non-negative integer')
     utr_cfg = config.get("utr")
+    if isinstance(utr_cfg, dict):
+        ignore = utr_cfg.get("ignorePatterns", utr_cfg.get("ignore_patterns"))
+        if ignore is not None:
+            if not isinstance(ignore, list):
+                raise ValueError(f'{where("utr.ignorePatterns")} must be an array of patterns')
+            for index, raw in enumerate(ignore):
+                if isinstance(raw, re.Pattern):
+                    continue
+                if not isinstance(raw, str) or not raw:
+                    raise ValueError(
+                        f'{where(f"utr.ignorePatterns[{index}]")} must be a non-empty regex string'
+                    )
+                try:
+                    re.compile(raw)
+                except re.error as error:
+                    raise ValueError(f'{where(f"utr.ignorePatterns[{index}]")}: {error}') from error
     if isinstance(utr_cfg, dict) and utr_cfg.get("lint") is not None:
         lint = utr_cfg["lint"]
         if not isinstance(lint, dict):

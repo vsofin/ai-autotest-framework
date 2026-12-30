@@ -74,6 +74,13 @@ words next to the alternative marker (for example, `tap` and `right` in
 `long tap or right click`). Conditional branches are checked by the first
 meaningful words of the condition clause.
 
+Inline code spans, quoted literals and `utr.ignorePatterns` are masked before
+cues are detected, so a UI label such as `disabled` or "hidden" does not create
+an obligation. Branch terms are still read from the original text at the same
+offsets, so alternatives written as literals stay provable.
+`utr.ignorePatterns` takes `RegExp` values in TypeScript and regex strings (or
+compiled patterns) in Python.
+
 `atf check` fails on an uncovered obligation. A project that still has
 legacy gaps pins their number in `completeness.obligationsUncovered` of the
 baseline file; a new gap fails the ratchet. `atf completeness --baseline`
@@ -86,13 +93,14 @@ export default defineConfig({
         negativePatterns: [/verboten/iu],
         boundaryPatterns: [/von \d+ bis \d+/iu],
         extraNegativePatterns: [/gesperrt/iu],
+        ignorePatterns: [/Altbestand/iu],
     },
 });
 ```
 
 `negativePatterns` and `boundaryPatterns` replace the defaults; `extra*`
 patterns append to them. The other patterns (`orPattern`, `quotedPattern`,
-`conditionalBranchPattern`, `branchContextPattern`, coverage signals) are
+`conditionalBranchPattern`, `branchContextPattern`, `ignorePatterns`, coverage signals) are
 documented in `UtrObligationConfig` in `typescript/src/types.ts`.
 
 The same patterns drive the obligation coverage elements

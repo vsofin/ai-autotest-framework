@@ -58,6 +58,7 @@ config = define_config(
         "specsDir": "e2e/specs",
         "pagesDir": "e2e/pages",
         "testIdScanDirs": ["e2e/pages"],       # where generated/hand-written Page Objects live
+        "pageHelperDirs": ["e2e/helpers"],       # optional: @assertion helpers and code-lint scope
     },
     roles=[
         {"sheet": "Guest", "reqRole": "guest", "fixture": "page"},
@@ -86,6 +87,8 @@ config = define_config(
             "menuWaitMs": 300,
             "collapseButton": "Collapse",
             "urlAliases": {"dashboard": ["/", "/dashboard"]},
+            "readySelectors": {"dashboard": ".dashboard"},
+            "readyTimeout": 10,                  # seconds; readySelectors override a node ready
         },
     },
     app={
@@ -140,13 +143,15 @@ and `completeness` support both table kinds.
 
 Runtime helpers (`ai_autotest_framework.runtime`): `define_page`, `run_case`,
 `run_chain`, `open_page`, `graph_open_menu`, `graph_open_page`,
-`graph_expect_page`, `ResourceTracker`, `Data`, `key_of`, `slug`,
-`transliterate`.
+`graph_expect_page`, `assertion`, `wait_until`, `wait_for`, `ResourceTracker`,
+`Data`, `key_of`, `slug`, `transliterate`.
 
 `PageContext` also exposes `ctx.build` / `ctx.api` (when `buildFixture` /
 `apiFixture` are configured), `ctx.soft_assert(...)`, `ctx.known_bug(...)`,
-`ctx.wait_until(...)`, and `ctx.track_cleanup(callback)`. Registered cleanup
-callbacks run in LIFO order after `run_case` / `run_chain`, even on failure.
+`ctx.wait_until(...)`, `ctx.wait_for(...)`, `ctx.state` (shared across all
+steps and chain segments, with `set_state` / `get_state`), and
+`ctx.track_cleanup(callback)`. Registered cleanup callbacks run in LIFO order
+after `run_case` / `run_chain`, even on failure.
 Structured step data can be a JSON object or array (`| {"timeout": 10}`); a
 token that starts with `{` or `[` must be valid JSON. The built-in generators
 include `Data.uuid()` and `Data.unique("prefix")`.
@@ -159,20 +164,30 @@ becomes `ctx.known_bug(bugs, msg=..., swallow=(AssertionError,))` called as
 behaves like `assert` and `known_bug` swallows nothing; with a provider `build`
 is required. `from` must be a module path and `fn` an identifier.
 
-`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, or
-`false` to disable) generates standard `open-menu-*`, `open-page-*` and
-`page-*-opened` functions for the graph Page Object from node `url` / `menu`
-metadata; the helpers are imported from `runtime.graphImport` (default:
-`ai_autotest_framework.runtime`). The generated page carries an
-`atf-generated-sha256` fingerprint: `generate` rewrites it while it is
-untouched, keeps a hand-edited file, and `verify` reports the drift.
+`runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`,
+`readySelectors`, `readyTimeout`, or `false` to disable) generates standard
+`open-menu-*`, `open-page-*` and `page-*-opened` functions for the graph Page
+Object from node `url` / `menu` / `ready` metadata; the helpers are imported
+from `runtime.graphImport` (default: `ai_autotest_framework.runtime`). Ready
+selectors wait for the target element after navigation. The generated page
+carries an `atf-generated-sha256` fingerprint: `generate` rewrites it while it
+is untouched, keeps a hand-edited file, and `verify` reports the drift.
 
-`atf code-lint` checks Page Objects for `forbidden-sleep` (fixed delays),
-`weak-literal-check` (assertions that only look for a literal label, including
-`startswith` / `endswith` / `to_contain_text` / `to_have_text`) and
-`unreadable-file`; `lint.code.allow` suppresses entries by path relative to
-`pagesDir`, optionally `path:function`. Duplicate requirement codes are an
-error in every command.
+A table may set `page-object: <table-id>` to reuse another table's Page Object
+module (several tables on one UI page). Helper methods marked with `@assertion`
+(or `@assertion()`) from `ai_autotest_framework.runtime` in `pageHelperDirs`
+count as real checks when called from a Page Object; only marked helpers count
+for method calls. A dynamically registered Page Object may declare
+`PAGE_ACTIONS` / `PAGE_CHECKS` to suppress stubs and drift for the keys the
+model uses. UTR obligation extraction ignores inline code and quoted literals
+and honours `utr.ignorePatterns`; branch terms still come from the original text.
+
+`atf code-lint` checks Page Objects and `pageHelperDirs` for `forbidden-sleep`
+(fixed delays), `weak-literal-check` (assertions that only look for a literal
+label, including `startswith` / `endswith` / `to_contain_text` / `to_have_text`)
+and `unreadable-file`; `lint.code.allow` suppresses entries by path relative to
+`pagesDir` or a helper directory, optionally `path:function`. Duplicate
+requirement codes are an error in every command.
 
 ### Graph policy, role matrix and lint rules in Python
 

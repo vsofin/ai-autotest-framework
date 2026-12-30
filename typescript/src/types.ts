@@ -74,6 +74,8 @@ export interface ModelTable {
     /// Explicit `graph:` field declared in the table file; kept separate from
     /// the resolved `graph` so formatting does not write computed values.
     graphDeclared?: string | null;
+    /// Reuse the Page Object module of another table (shared page object).
+    pageObject?: string | null;
     /// Node reached by graph route steps before the table steps run. Defaults
     /// to `node`; a static predecessor lets table steps open a dynamic target.
     route?: string | null;
@@ -116,6 +118,8 @@ export interface ModelNode {
     title: string;
     url: string;
     menu: string;
+    /// Optional selector to wait for after navigating to this node.
+    ready?: string;
     menuSource?: boolean | null;
     start?: boolean;
     afterAuth?: boolean;
@@ -249,6 +253,9 @@ export interface UtrObligationConfig {
     /// Full replacement sets, for requirement texts written in another language.
     negativePatterns?: RegExp[];
     boundaryPatterns?: RegExp[];
+    /// Patterns whose matched text is ignored before obligation extraction
+    /// (for example project-specific UI labels).
+    ignorePatterns?: RegExp[];
     /// Branch detection patterns.
     branchContextPattern?: RegExp;
     conditionalBranchPattern?: RegExp;
@@ -316,6 +323,9 @@ export interface ProjectPaths {
     specsDir: string;
     pagesDir: string;
     testIdScanDirs: string[];
+    /// Reusable Page Object helper directories (scanned for @assertion helpers
+    /// and by code-lint).
+    pageHelperDirs?: string[];
     /// Directory of `*.model.md` files (default `<e2eDir>/model/tables`).
     modelDir?: string;
     /// Compiled model (default `<e2eDir>/model/model.json`).
@@ -367,6 +377,8 @@ export interface ProjectRuntime {
               menuWaitMs?: number;
               collapseButton?: string;
               urlAliases?: Record<string, string | string[]>;
+              readySelectors?: Record<string, string>;
+              readyTimeout?: number;
           };
 }
 

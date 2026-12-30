@@ -95,11 +95,86 @@ def _is_trivial_assert(test: ast.AST) -> bool:
     return False
 
 
+def _is_assertion_decorator(node: ast.AST) -> bool:
+    target = node.func if isinstance(node, ast.Call) else node
+    if isinstance(target, ast.Name):
+        return target.id == "assertion"
+    if isinstance(target, ast.Attribute):
+        return target.attr == "assertion"
+    return False
+
+
+def _has_assertion_decorator(node: ast.AST) -> bool:
+    return any(_is_assertion_decorator(item) for item in getattr(node, "decorator_list", []))
+
+
+def extract_assertion_helpers(source_text: str) -> set[str]:
+    """Names of functions/methods decorated with ``@assertion`` in a module."""
+    try:
+        tree = ast.parse(source_text)
+    except SyntaxError:
+        return set()
+    result: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if _has_assertion_decorator(statement):
+                result.add(statement.name)
+        elif isinstance(statement, ast.ClassDef):
+            for child in statement.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and _has_assertion_decorator(child):
+                    result.add(child.name)
+    return result
+
+
+def load_assertion_helpers(dirs: list[str] | tuple[str, ...] | None) -> set[str]:
+    """Collect ``@assertion`` helper names from Page Object helper directories."""
+    result: set[str] = set()
+    for directory in dirs or []:
+        for file in walk_files(str(directory), ".py"):
+            try:
+                text = Path(file).read_text(encoding="utf-8")
+            except OSError:
+                continue
+            result.update(extract_assertion_helpers(text))
+    return result
+
+
+def _string_keys(node: ast.AST | None) -> list[str]:
+    if node is None:
+        return []
+    if isinstance(node, ast.Dict):
+        keys = [key for key in node.keys if key is not None]
+        return [value for item in keys if (value := _const_str(item)) is not None]
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return [value for item in node.elts if (value := _const_str(item)) is not None]
+    return []
+
+
+def _manifest_keys(tree: ast.Module) -> dict[str, set[str]]:
+    """Read explicit ``PAGE_ACTIONS`` / ``PAGE_CHECKS`` key manifests."""
+    result: dict[str, set[str]] = {"action": set(), "check": set()}
+    names = {"PAGE_ACTIONS": "action", "PAGE_CHECKS": "check"}
+    for statement in tree.body:
+        targets: list[ast.AST] = []
+        value: ast.AST | None = None
+        if isinstance(statement, ast.Assign):
+            targets = list(statement.targets)
+            value = statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+            value = statement.value
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in names:
+                result[names[target.id]].update(_string_keys(value))
+    return result
+
+
 class _BodyInspector(ast.NodeVisitor):
-    def __init__(self) -> None:
+    def __init__(self, assertion_helpers: set[str] | None = None) -> None:
         self.assertions = 0
         self.called_identifiers: set[str] = set()
         self.test_ids: set[str] = set()
+        self.assertion_helpers = set(assertion_helpers or ())
 
     def _record_testid_call(self, node: ast.Call) -> None:
         func = node.func
@@ -150,10 +225,16 @@ class _BodyInspector(ast.NodeVisitor):
                     for arg in node.args:
                         self.visit(arg)
                     return
+            # Only explicit `@assertion` helpers count for method calls: a name
+            # like `page.is_visible()` must not match a same-file helper.
+            if matcher in self.assertion_helpers:
+                self.assertions += 1
         if isinstance(node.func, ast.Name):
             name = node.func.id
             if name == "expect":
                 pass
+            elif name in self.assertion_helpers:
+                self.assertions += 1
             elif name == "assert" or name in _KNOWN_ASSERTION_HELPERS:
                 self.assertions += 1
             else:
@@ -179,8 +260,8 @@ def _function_contract(node: ast.AST) -> dict[str, bool]:
     return {"acceptsData": accepts, "requiresData": requires}
 
 
-def _inspect_node(node: ast.AST | None) -> dict[str, Any]:
-    inspector = _BodyInspector()
+def _inspect_node(node: ast.AST | None, assertion_helpers: set[str] | None = None) -> dict[str, Any]:
+    inspector = _BodyInspector(assertion_helpers)
     if node is not None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             body = node.body
@@ -263,18 +344,24 @@ def _functions_in(body: list[ast.stmt]):
                     yield child
 
 
-def analyze_page_object(source_text: str) -> PageAnalysis:
-    """AST analysis of a single Python Page Object file/module text."""
+def analyze_page_object(source_text: str, assertion_helpers: set[str] | None = None) -> PageAnalysis:
+    """AST analysis of a single Python Page Object file/module text.
+
+    ``assertion_helpers`` may list function/method names decorated with
+    ``@assertion`` in external helper modules; calls to them count as checks.
+    """
     try:
         tree = ast.parse(source_text)
     except SyntaxError:
         return {"actions": {}, "checks": {}, "testIds": set()}
 
+    local_assertion_helpers = extract_assertion_helpers(source_text)
+    assertion_helpers = set(assertion_helpers or ()) | local_assertion_helpers
     helpers: dict[str, dict[str, Any]] = {}
     test_ids: set[str] = set()
 
     def collect_function(func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        info = _inspect_node(func)
+        info = _inspect_node(func, assertion_helpers)
         helpers[func.name] = {
             "direct_assertions": info["direct_assertions"],
             "called_identifiers": info["called_identifiers"],
@@ -308,7 +395,7 @@ def analyze_page_object(source_text: str) -> PageAnalysis:
             entry = {"status": "stub", "assertions": 0, "body": segment, **contract}
             (actions if kind == "action" else checks)[key] = entry
             return
-        info = _inspect_node(body_node)
+        info = _inspect_node(body_node, assertion_helpers)
         test_ids.update(info["test_ids"])
         assertions = info["direct_assertions"]
         for callee in info["called_identifiers"]:
@@ -364,6 +451,25 @@ def analyze_page_object(source_text: str) -> PageAnalysis:
                         **contract,
                     }
 
+    manifest = _manifest_keys(tree)
+    for key in manifest["action"]:
+        if key not in actions:
+            actions[key] = {
+                "status": "implemented",
+                "assertions": 1,
+                "body": "PAGE_ACTIONS",
+                "acceptsData": True,
+                "requiresData": False,
+            }
+    for key in manifest["check"]:
+        if key not in checks:
+            checks[key] = {
+                "status": "implemented",
+                "assertions": 1,
+                "body": "PAGE_CHECKS",
+                "acceptsData": True,
+                "requiresData": False,
+            }
     return {"actions": actions, "checks": checks, "testIds": test_ids}
 
 
@@ -389,6 +495,9 @@ def declared_page_keys(source_text: str) -> dict[str, set[str]]:
                 key = _const_str(call.args[0])
                 if key is not None:
                     (action if kind == "action" else check).add(key)
+    manifest = _manifest_keys(tree)
+    action.update(manifest["action"])
+    check.update(manifest["check"])
     return {"action": action, "check": check}
 
 
@@ -432,6 +541,25 @@ def extract_used_test_ids(dirs: list[str]) -> set[str]:
                 for match in re.finditer(pattern, text):
                     used.add(match.group(1))
     return used
+
+
+def page_object_id(table_id: str, tables_by_id: dict[str, dict[str, Any]] | None = None) -> str:
+    """Resolve a table to the id of the Page Object module that owns its actions.
+
+    ``pageObject: <table-id>`` lets several model tables share one Page Object
+    module (for example two datagrids on the same page). Cycles and unknown
+    targets are ignored here and reported by the model validation.
+    """
+    tables_by_id = tables_by_id or {}
+    current = table_id
+    seen: set[str] = set()
+    while current in tables_by_id and current not in seen:
+        seen.add(current)
+        target = tables_by_id[current].get("pageObject")
+        if not target or target == current:
+            return current
+        current = str(target)
+    return current
 
 
 def read_page_module_text(pages_dir: str, table_id: str) -> str:

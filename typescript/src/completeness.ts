@@ -19,7 +19,13 @@ import { dirname, resolve } from "node:path";
 
 import { checkRatchet, readBaseline, updateBaseline } from "./baseline.js";
 import { normalizeRoute } from "./ts-app.js";
-import { extractUsedTestIds, analyzePageObject, type PageAnalysis } from "./page-ast.js";
+import {
+    analyzePageObject,
+    extractUsedTestIds,
+    loadAssertionHelpers,
+    pageObjectId,
+    type PageAnalysis,
+} from "./page-ast.js";
 import {
     casesCorpus,
     casesCorpusForReq,
@@ -726,12 +732,19 @@ export function collectCompleteness(config: ProjectConfig, { includeInternal = f
 
     const pages = new Map<string, PageAnalysis>();
     const pagesDir = config.paths.pagesDir;
-    for (const table of model.tables ?? []) {
-        pages.set(table.id, analyzePageObject(readPageText(pagesDir, table.id)));
+    const assertionHelpers = loadAssertionHelpers(config.paths.pageHelperDirs);
+    const tables: Array<{ id: string; pageObject?: string | null }> = model.tables ?? [];
+    const tablesById = new Map(tables.map((table) => [table.id, table]));
+    for (const table of tables) {
+        const pageId = pageObjectId(table.id, tablesById);
+        if (!pages.has(pageId)) {
+            pages.set(pageId, analyzePageObject(readPageText(pagesDir, pageId), { assertionHelpers }));
+        }
+        pages.set(table.id, pages.get(pageId) as PageAnalysis);
     }
     for (const graph of modelGraphs(model)) {
         const graphStem = graphPageId(graph);
-        pages.set(graphStem, analyzePageObject(readPageText(pagesDir, graphStem)));
+        pages.set(graphStem, analyzePageObject(readPageText(pagesDir, graphStem), { assertionHelpers }));
     }
 
     const unitRefs = config.app.scanUnitRequirementRefs?.() ?? new Map<string, UnitReqRef[]>();

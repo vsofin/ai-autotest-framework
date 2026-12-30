@@ -15,7 +15,7 @@ from .coverage import read_model_json
 from .graph import case_states, graph_page_id, model_graphs, route_keys_by_case
 from .keys import key_of
 from .model_view import read_page_text
-from .page_ast import analyze_page_object, extract_used_test_ids
+from .page_ast import analyze_page_object, extract_used_test_ids, load_assertion_helpers, page_object_id
 from .requirements import epic_of, read_deferred, read_epic_catalog, read_requirements
 from .testid_gate import (
     MIN_REASON,
@@ -650,13 +650,19 @@ def collect_completeness(config: dict[str, Any], *, include_internal: bool = Fal
     if not model:
         raise ValueError(f"Missing {paths['modelJson']}: run `atf parse` first.")
     deferred = read_deferred(paths["deferred"])
-    pages = {
-        table["id"]: analyze_page_object(read_page_text(paths["pagesDir"], table["id"]))
-        for table in model.get("tables", [])
-    }
+    assertion_helpers = load_assertion_helpers(paths.get("pageHelperDirs") or [])
+    tables_by_id = {table["id"]: table for table in model.get("tables", [])}
+    pages: dict[str, Any] = {}
+    for table in model.get("tables", []):
+        page_id = page_object_id(table["id"], tables_by_id)
+        if page_id not in pages:
+            pages[page_id] = analyze_page_object(
+                read_page_text(paths["pagesDir"], page_id), assertion_helpers
+            )
+        pages[table["id"]] = pages[page_id]
     for graph in model_graphs(model):
         graph_stem = graph_page_id(graph)
-        pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem))
+        pages[graph_stem] = analyze_page_object(read_page_text(paths["pagesDir"], graph_stem), assertion_helpers)
     app = config.get("app") or {}
     unit_refs = app.get("scanUnitRequirementRefs", lambda: {})() if callable(app.get("scanUnitRequirementRefs")) else {}
     app_routes = app.get("extractRoutes", lambda: [])() if callable(app.get("extractRoutes")) else []

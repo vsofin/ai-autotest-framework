@@ -18,7 +18,7 @@ import { readAllureResults } from "./results.js";
 import { parseCliOptions } from "./cli-options.js";
 import type { ProjectConfig } from "./types.js";
 import { readPageText } from "./model-view.js";
-import { analyzePageObject } from "./page-ast.js";
+import { analyzePageObject, loadAssertionHelpers, pageObjectId } from "./page-ast.js";
 
 export interface PageKeys {
     action: Set<string>;
@@ -53,8 +53,8 @@ export function readModelJson(path: string): any | null {
 ///
 /// Uses the same AST analyzer as the gate, so any quote style is recognized and
 /// a stub or a weak check is never reported as automated.
-export function implementedKeys(text: string): PageKeys {
-    const analysis = analyzePageObject(text);
+export function implementedKeys(text: string, assertionHelpers?: ReadonlySet<string>): PageKeys {
+    const analysis = analyzePageObject(text, { assertionHelpers });
     const action = new Set<string>();
     const check = new Set<string>();
     for (const [key, info] of analysis.actions) {
@@ -69,16 +69,22 @@ export function implementedKeys(text: string): PageKeys {
 /// Page Objects of every model table: `Map(table → { action, check })`.
 export function readPages(
     pagesDir: string,
-    tables: readonly { id: string }[],
+    tables: readonly { id: string; pageObject?: string | null }[],
     graphIds: string | readonly string[] | null = null,
+    assertionHelpers?: ReadonlySet<string>,
 ): Map<string, PageKeys> {
     const pages = new Map<string, PageKeys>();
+    const tablesById = new Map(tables.map((table) => [table.id, table]));
     for (const table of tables) {
-        pages.set(table.id, implementedKeys(readPageText(pagesDir, table.id)));
+        const pageId = pageObjectId(table.id, tablesById);
+        if (!pages.has(pageId)) {
+            pages.set(pageId, implementedKeys(readPageText(pagesDir, pageId), assertionHelpers));
+        }
+        pages.set(table.id, pages.get(pageId) as PageKeys);
     }
     const ids = graphIds == null ? [] : typeof graphIds === "string" ? [graphIds] : graphIds;
     for (const graphId of ids) {
-        if (graphId) pages.set(graphId, implementedKeys(readPageText(pagesDir, graphId)));
+        if (graphId) pages.set(graphId, implementedKeys(readPageText(pagesDir, graphId), assertionHelpers));
     }
     return pages;
 }
@@ -275,6 +281,7 @@ export function collect(config: ProjectConfig, { withAllure = true }: { withAllu
         config.paths.pagesDir,
         model.tables,
         modelGraphs(model).map((graph) => graphPageId(graph)),
+        loadAssertionHelpers(config.paths.pageHelperDirs),
     );
     const deferred = readDeferred(config.paths.deferred);
     const allure = withAllure ? readAllureResults(config.paths.allureDir as string) : null;

@@ -48,6 +48,17 @@ export interface CaseChainData {
 
 export type StepBody = (context: { page: any; [key: string]: unknown }, data?: any) => Promise<void> | void;
 
+/// Mark a reusable Page Object helper as assertion-bearing for static analysis.
+/// The TypeScript analyzer recognizes `@assertion` decorators / `assertion(fn)`
+/// wrappers and counts calls to them as real checks. The factory form
+/// `@assertion()` returns an identity decorator and marks helpers the same way.
+export function assertion<T extends (...args: any[]) => any>(fn: T): T;
+export function assertion(): <T extends (...args: any[]) => any>(fn: T) => T;
+export function assertion(fn?: (...args: any[]) => any): any {
+    if (fn === undefined) return <T extends (...args: any[]) => any>(target: T): T => target;
+    return fn;
+}
+
 export interface RunCaseContext {
     actions: Map<string, StepBody>;
     checks: Map<string, StepBody>;
@@ -57,6 +68,8 @@ export interface RunCaseContext {
     api?: unknown;
     softAssert?: (build: string, cond: unknown, options?: Record<string, unknown>) => unknown;
     knownBug?: (build: string, bugs: unknown, options?: Record<string, unknown>) => unknown;
+    /// Case/chain-wide mutable state shared across all steps and segments.
+    state?: Record<string, unknown>;
     [key: string]: unknown;
 }
 
@@ -126,6 +139,36 @@ export async function waitUntil<T>(
     }
 }
 
+/// Wait for a callable, a CSS selector or a Playwright locator (parity with
+/// the Python `wait_for`). `pageOrCtx` is a Playwright page or a context that
+/// exposes `page`; `timeout` and `interval` are in seconds.
+export async function waitFor(
+    pageOrCtx: unknown,
+    target: unknown,
+    options: { state?: string; timeout?: number; interval?: number; msg?: string } = {},
+): Promise<unknown> {
+    if (typeof target === "function") {
+        return waitUntil(target as () => unknown, options);
+    }
+    const holder = pageOrCtx as { page?: any; get?: (key: string) => unknown } | null | undefined;
+    let page: any = holder && typeof holder === "object" && "page" in holder ? holder.page : pageOrCtx;
+    if ((page === undefined || page === null) && holder && typeof holder.get === "function") {
+        page = holder.get("page");
+    }
+    let resolved: any = target;
+    if (typeof target === "string") {
+        if (page === undefined || page === null) throw new Error("waitFor requires a page for a selector target");
+        const locator = page.locator(target);
+        resolved = typeof locator.first === "function" ? locator.first() : locator;
+    }
+    const timeout = (options.timeout ?? 10) * 1000;
+    const readiness = options.state ?? "visible";
+    if (resolved && typeof resolved.waitFor === "function") {
+        return resolved.waitFor({ state: readiness, timeout });
+    }
+    throw new TypeError("waitFor expects a callable, a CSS selector or a Playwright locator");
+}
+
 async function runStep(
     step: RunCaseContext["step"],
     name: string,
@@ -140,7 +183,11 @@ async function runStep(
 
 function buildPageContext(context: RunCaseContext): { page: any; [key: string]: unknown } {
     const { actions: _actions, checks: _checks, step: _step, softAssert, knownBug, ...rest } = context;
-    const pageContext: { page: any; [key: string]: unknown } = { ...rest, page: context.page };
+    const state =
+        rest.state && typeof rest.state === "object" && !Array.isArray(rest.state)
+            ? (rest.state as Record<string, unknown>)
+            : {};
+    const pageContext: { page: any; [key: string]: unknown } = { ...rest, state, page: context.page };
     const requireBuild = (name: string): string => {
         if (context.build === undefined || context.build === null) {
             throw new Error(`ctx.${name} requires runtime.buildFixture in atf.config`);
@@ -159,11 +206,22 @@ function buildPageContext(context: RunCaseContext): { page: any; [key: string]: 
         if (!knownBug) return undefined;
         return knownBug(requireBuild("knownBug"), bugs, options);
     };
+    pageContext.setState = (key: string, value: unknown) => {
+        // `defineProperty` keeps keys like `__proto__` as own properties.
+        Object.defineProperty(state, key, { value, writable: true, enumerable: true, configurable: true });
+        return value;
+    };
+    pageContext.getState = (key: string, fallback: unknown = undefined) =>
+        Object.prototype.hasOwnProperty.call(state, key) ? state[key] : fallback;
     pageContext.trackCleanup = (callback: () => unknown) => trackCleanup(pageContext, callback);
     pageContext.waitUntil = (
         predicate: () => unknown,
         options: { timeout?: number; interval?: number; msg?: string } = {},
     ) => waitUntil(predicate, options);
+    pageContext.waitFor = (
+        target: unknown,
+        options: { state?: string; timeout?: number; interval?: number; msg?: string } = {},
+    ) => waitFor(pageContext, target, options);
     return pageContext;
 }
 
@@ -207,15 +265,21 @@ export async function runCase(data: CaseData, context: RunCaseContext): Promise<
 export async function runChain(data: CaseChainData, context: RunCaseContext): Promise<void> {
     const failures: Array<{ name: string; error: unknown }> = [];
     const resources = new ResourceTracker();
+    const sharedState =
+        context.state && typeof context.state === "object" && !Array.isArray(context.state)
+            ? context.state
+            : {};
     try {
         for (const segment of data.segments ?? []) {
             const name = segment.name || "segment";
             const runSegment = async () => {
                 // Rebuild the context so `ctx.softAssert` / `ctx.knownBug` use the
-                // values of this segment instead of the chain defaults.
+                // values of this segment instead of the chain defaults. The shared
+                // state dictionary is always the same object across segments.
                 const segmentContext = buildPageContext({
                     ...context,
                     ...(segment.context ?? {}),
+                    state: sharedState,
                     ...(segment.page !== undefined ? { page: segment.page } : {}),
                 } as RunCaseContext);
                 segmentContext._resources = resources;
@@ -259,10 +323,21 @@ function contextPage(ctx: Record<string, unknown>): any {
     return ctx.page ?? (ctx as any).page;
 }
 
+async function waitGraphReady(
+    page: any,
+    ready: string | null | undefined,
+    timeoutSeconds: number,
+): Promise<void> {
+    if (!ready) return;
+    const locator = page.locator(ready);
+    const target = typeof locator.first === "function" ? locator.first() : locator;
+    await target.waitFor({ state: "visible", timeout: timeoutSeconds * 1000 });
+}
+
 export async function graphOpenMenu(
     ctx: Record<string, unknown>,
     label: string,
-    options: { waitMs?: number; collapse?: string } = {},
+    options: { waitMs?: number; collapse?: string; ready?: string | null; readyTimeout?: number } = {},
 ): Promise<void> {
     const page = contextPage(ctx);
     const waitMs = options.waitMs ?? 300;
@@ -291,11 +366,17 @@ export async function graphOpenMenu(
         }
     }
     if (waitMs) await page.waitForTimeout(waitMs);
+    await waitGraphReady(page, options.ready, options.readyTimeout ?? 10);
 }
 
-export async function graphOpenPage(ctx: Record<string, unknown>, url: string): Promise<void> {
+export async function graphOpenPage(
+    ctx: Record<string, unknown>,
+    url: string,
+    options: { ready?: string | null; readyTimeout?: number } = {},
+): Promise<void> {
     const page = contextPage(ctx);
     await page.goto(url, { waitUntil: "domcontentloaded" });
+    await waitGraphReady(page, options.ready, options.readyTimeout ?? 10);
 }
 
 export async function graphExpectPage(

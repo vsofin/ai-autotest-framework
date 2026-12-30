@@ -73,12 +73,9 @@ Global options:
 
 
 def version() -> str:
-    try:
-        from importlib.metadata import version as metadata_version
+    from . import __version__
 
-        return metadata_version("ai-autotest-framework")
-    except Exception:
-        return "0.4.0"
+    return __version__
 
 
 def _parse_argv(argv: list[str]) -> tuple[str | None, str | None, list[str]]:

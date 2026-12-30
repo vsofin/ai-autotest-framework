@@ -13,7 +13,14 @@ import { evaluateTestIdPolicy, readTestIdPolicy, type TestIdGateResult } from ".
 import { keyOf } from "./keys.js";
 import { verifyGeneratedFiles } from "./codegen.js";
 import { caseStates, graphPageForCase, graphPageId, modelGraphs, routeKeysByCase } from "./graph.js";
-import { analyzePageObject, extractUsedTestIds, readPageModuleText, type PageAnalysis } from "./page-ast.js";
+import {
+    analyzePageObject,
+    extractUsedTestIds,
+    loadAssertionHelpers,
+    pageObjectId,
+    readPageModuleText,
+    type PageAnalysis,
+} from "./page-ast.js";
 import {
     checkRetiredCodes,
     epicOf,
@@ -228,12 +235,24 @@ export function runCoreCheck(
     }
 
     const pages = new Map<string, PageAnalysis>();
+    const assertionHelpers = loadAssertionHelpers(config.paths.pageHelperDirs);
+    const tablesById = new Map(model.tables.map((table) => [table.id, table]));
     for (const table of model.tables) {
-        pages.set(table.id, analyzePageObject(readPageModuleText(config.paths.pagesDir, table.id)));
+        const pageId = pageObjectId(table.id, tablesById);
+        if (!pages.has(pageId)) {
+            pages.set(
+                pageId,
+                analyzePageObject(readPageModuleText(config.paths.pagesDir, pageId), { assertionHelpers }),
+            );
+        }
+        pages.set(table.id, pages.get(pageId) as PageAnalysis);
     }
     for (const graph of modelGraphs(model)) {
         const graphStem = graphPageId(graph);
-        pages.set(graphStem, analyzePageObject(readPageModuleText(config.paths.pagesDir, graphStem)));
+        pages.set(
+            graphStem,
+            analyzePageObject(readPageModuleText(config.paths.pagesDir, graphStem), { assertionHelpers }),
+        );
     }
     const routeKeys = routeKeysByCase(model);
 

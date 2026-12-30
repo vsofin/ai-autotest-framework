@@ -95,6 +95,7 @@ export function parseGraphFile(
                     title: itemId,
                     url: "",
                     menu: "",
+                    ready: "",
                     menuSource: null,
                     start: false,
                     afterAuth: false,
@@ -124,6 +125,7 @@ export function parseGraphFile(
             if (key === "title") currentNode.title = value;
             else if (key === "url") currentNode.url = value;
             else if (key === "menu") currentNode.menu = value;
+            else if (key === "ready") currentNode.ready = value;
             else if (key === "menu-source" || key === "menusource") currentNode.menuSource = boolValue(value);
             else if (key === "start") currentNode.start = boolValue(value);
             else if (key === "after-auth" || key === "afterauth") currentNode.afterAuth = boolValue(value);

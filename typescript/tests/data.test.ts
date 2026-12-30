@@ -93,6 +93,7 @@ test("runtime entry exposes explicit runtime exports without parser/AST dependen
         "GENERATORS",
         "NotImplemented",
         "ResourceTracker",
+        "assertion",
         "createData",
         "definePage",
         "diffLine",
@@ -107,6 +108,7 @@ test("runtime entry exposes explicit runtime exports without parser/AST dependen
         "slug",
         "trackCleanup",
         "transliterate",
+        "waitFor",
         "waitUntil",
     ]);
 

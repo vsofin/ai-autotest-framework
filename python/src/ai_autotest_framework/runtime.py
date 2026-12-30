@@ -67,22 +67,106 @@ class ResourceTracker:
                 warnings.warn(f"ATF cleanup callback failed: {error!r}", RuntimeWarning, stacklevel=2)
 
 
+def assertion(func: Callable[..., Any] | None = None) -> Any:
+    """Mark a Page Object helper as assertion-bearing for static analysis.
+
+    Decorate reusable helpers in another module with ``@assertion`` (or the
+    factory form ``@assertion()``); the AST analyzer then counts calls such as
+    ``helper.check_created()`` as real checks instead of weak ones.
+    """
+
+    def mark(target: Callable[..., Any]) -> Callable[..., Any]:
+        setattr(target, "__atf_assertion__", True)
+        return target
+
+    if func is None:
+        return mark
+    return mark(func)
+
+
+def wait_until(
+    predicate: Callable[[], Any],
+    *,
+    timeout: float = 10.0,
+    interval: float = 0.2,
+    msg: str = "",
+) -> Any:
+    """Poll ``predicate`` until it returns a truthy value or the timeout expires."""
+    deadline = time.monotonic() + float(timeout)
+    last_error: Exception | None = None
+    while True:
+        try:
+            value = predicate()
+            if value:
+                return value
+            last_error = None
+        except Exception as error:  # noqa: BLE001 - transient polling errors are retried
+            last_error = error
+        if time.monotonic() >= deadline:
+            detail = f" (last error: {last_error!r})" if last_error is not None else ""
+            raise AssertionError(msg or f"condition was not met within {timeout}s{detail}")
+        time.sleep(interval)
+
+
+def wait_for(
+    page_or_ctx: Any,
+    target: Any,
+    *,
+    state: str = "visible",
+    timeout: float = 10.0,
+    interval: float = 0.2,
+    msg: str = "",
+) -> Any:
+    """Wait for a callable, CSS selector string or Playwright locator.
+
+    Useful from reusable helpers that receive either ``ctx`` or ``page``.
+    A callable is polled through :func:`wait_until`; a selector is resolved
+    against the page; a locator uses Playwright's ``wait_for``.
+    """
+    if callable(target):
+        return wait_until(target, timeout=timeout, interval=interval, msg=msg)
+    page = page_or_ctx.page if hasattr(page_or_ctx, "page") else page_or_ctx
+    if page is None and hasattr(page_or_ctx, "get"):
+        page = page_or_ctx.get("page")
+    if isinstance(target, str):
+        if page is None:
+            raise RuntimeError("wait_for requires a page for a selector target")
+        locator = page.locator(target)
+        target = locator.first if hasattr(locator, "first") else locator
+    waiter = getattr(target, "wait_for", None)
+    if waiter is None:
+        raise TypeError("wait_for expects a callable, a CSS selector or a Playwright locator")
+    return waiter(state=state, timeout=float(timeout) * 1000)
+
+
 class PageContext:
     """Context passed to Page Object actions and checks.
 
     `ctx.page` is always available; any extra keyword arguments (fixtures) are
     exposed as attributes as well. The runtime adds build/known-bug/soft-assert
-    helpers, polling, and a cleanup registry for project actions.
+    helpers, polling, shared step state, and a cleanup registry for project
+    actions.
     """
 
     def __init__(self, **values: Any) -> None:
         self.__dict__.update(values)
+        if not isinstance(self.__dict__.get("state"), dict):
+            self.__dict__["state"] = {}
 
     def __getitem__(self, key: str) -> Any:
         return self.__dict__[key]
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.__dict__.get(key, default)
+
+    def set_state(self, key: str, value: Any) -> Any:
+        """Store a value in the case/chain-wide shared state."""
+        self.state[key] = value
+        return value
+
+    def get_state(self, key: str, default: Any = None) -> Any:
+        """Read a value from the case/chain-wide shared state."""
+        return self.state.get(key, default)
 
     def track_cleanup(self, callback: Callable[[], Any]) -> Callable[[], Any]:
         """Register a teardown callback for the current case/chain."""
@@ -101,20 +185,19 @@ class PageContext:
         msg: str = "",
     ) -> Any:
         """Poll ``predicate`` until it returns a truthy value or the timeout expires."""
-        deadline = time.monotonic() + float(timeout)
-        last_error: Exception | None = None
-        while True:
-            try:
-                value = predicate()
-                if value:
-                    return value
-                last_error = None
-            except Exception as error:  # noqa: BLE001 - transient polling errors are retried
-                last_error = error
-            if time.monotonic() >= deadline:
-                detail = f" (last error: {last_error!r})" if last_error is not None else ""
-                raise AssertionError(msg or f"condition was not met within {timeout}s{detail}")
-            time.sleep(interval)
+        return wait_until(predicate, timeout=timeout, interval=interval, msg=msg)
+
+    def wait_for(
+        self,
+        target: Any,
+        *,
+        state: str = "visible",
+        timeout: float = 10.0,
+        interval: float = 0.2,
+        msg: str = "",
+    ) -> Any:
+        """Wait for a callable, CSS selector or Playwright locator."""
+        return wait_for(self, target, state=state, timeout=timeout, interval=interval, msg=msg)
 
     def soft_assert(self, cond: Any, *, bugs: Any = None, msg: str = "") -> None:
         """Project-configured known-bug aware assertion."""
@@ -192,12 +275,24 @@ def _ctx_page(ctx: Any) -> Any:
     return ctx.page if hasattr(ctx, "page") else ctx["page"]
 
 
+def _wait_ready(ctx: Any, ready: str | None, timeout: float) -> None:
+    if not ready:
+        return
+    page = _ctx_page(ctx)
+    locator = page.locator(ready)
+    if hasattr(locator, "first"):
+        locator = locator.first
+    locator.wait_for(state="visible", timeout=float(timeout) * 1000)
+
+
 def graph_open_menu(
     ctx: Any,
     label: str,
     *,
     wait_ms: int = 300,
     collapse: str = "Collapse",
+    ready: str | None = None,
+    ready_timeout: float = 10.0,
 ) -> None:
     """Open a sidebar menu item; expands a collapsed sidebar when needed."""
     page = _ctx_page(ctx)
@@ -223,12 +318,20 @@ def graph_open_menu(
             link.evaluate("el => el.click()")
     if wait_ms:
         page.wait_for_timeout(wait_ms)
+    _wait_ready(ctx, ready, ready_timeout)
 
 
-def graph_open_page(ctx: Any, url: str) -> None:
+def graph_open_page(
+    ctx: Any,
+    url: str,
+    *,
+    ready: str | None = None,
+    ready_timeout: float = 10.0,
+) -> None:
     """Open a direct page (menu-source: false) without waiting for full load."""
     page = _ctx_page(ctx)
     page.goto(url, wait_until="domcontentloaded")
+    _wait_ready(ctx, ready, ready_timeout)
 
 
 def graph_expect_page(ctx: Any, pattern: str, *, timeout: float | None = None) -> None:
@@ -260,7 +363,10 @@ def run_case(
 ) -> None:
     """Run one generated case: steps and their expectations in order."""
     resources = ResourceTracker()
-    context = PageContext(page=page, _resources=resources, **context_values)
+    state = context_values.get("state")
+    if not isinstance(state, dict):
+        state = {}
+    context = PageContext(page=page, _resources=resources, **{**context_values, "state": state})
 
     def case_step(title: str):
         return _allure.step(title) if _allure is not None else nullcontext()
@@ -302,7 +408,10 @@ def run_chain(
     branch is visible both in pytest/Allure and in the chain summary.
     """
     resources = ResourceTracker()
-    context = PageContext(page=page, _resources=resources, **context_values)
+    state = context_values.get("state")
+    if not isinstance(state, dict):
+        state = {}
+    context = PageContext(page=page, _resources=resources, **{**context_values, "state": state})
     failures: list[tuple[str, BaseException]] = []
 
     def case_step(title: str):
@@ -319,6 +428,7 @@ def run_chain(
             segment_values.update(segment["context"])
         if "page" in segment:
             segment_values["page"] = segment.get("page")
+        segment_values["state"] = state
         segment_context = PageContext(**segment_values)
         for step in segment.get("steps", []):
             key = step.get("id") or slug(step.get("text", ""))
@@ -364,6 +474,7 @@ __all__ = [
     "PageContext",
     "PageRegistry",
     "ResourceTracker",
+    "assertion",
     "create_data",
     "define_page",
     "diff_line",
@@ -378,4 +489,6 @@ __all__ = [
     "same_text",
     "slug",
     "transliterate",
+    "wait_for",
+    "wait_until",
 ]
