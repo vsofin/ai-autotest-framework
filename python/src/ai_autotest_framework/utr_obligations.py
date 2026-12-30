@@ -100,8 +100,10 @@ RU_BOUNDARY_PATTERNS: list[re.Pattern[str]] = [
 RU_BRANCH_CONTEXT = _word(r"режим\w*|состояни\w*|статус\w*|вариант\w*|переключател\w*|параметр\w*")
 RU_CONDITIONAL_BRANCH = _word(r"если|когда|иначе|в\s+случае\s+ошибки")
 RU_OR_PATTERN = re.compile(r"\s+(?:или|либо)\s+", re.IGNORECASE)
+# Deliberately narrow: a bare «не» or «ошибка» in the corpus would mark every
+# negative obligation as covered, the way the English signal is limited to `disabled`.
 RU_NEGATIVE_SIGNAL = _word(
-    r"не|нельзя|невозможно|недоступ\w*|запрещ\w*|скрыт\w*|отклон\w*|отказ\w*|ошибк\w*|"
+    r"нельзя|невозможно|недоступ\w*|запрещ\w*|скрыт\w*|отклон\w*|отказ\w*|"
     r"неактив\w*|отсутств\w*|не\s+показ\w*|не\s+работ\w*"
 )
 RU_BOUNDARY_EXPLICIT_SIGNAL = _word(

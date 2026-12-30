@@ -481,21 +481,20 @@ def duplicate_page_keys(source_text: str) -> list[str]:
         return []
     counts: dict[tuple[str, str], int] = {}
     for statement in _module_and_class_statements(tree.body):
-        kind: str | None = None
-        key: str | None = None
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for decorator in statement.decorator_list:
-                parsed = _decorator_key(decorator)
-                if parsed:
-                    kind, key = parsed
-                    break
-        elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
             call = statement.value
             kind = _name_call_kind(call)
-            if kind and call.args:
-                key = _const_str(call.args[0])
-        if kind and key:
-            counts[(kind, key)] = counts.get((kind, key), 0) + 1
+            key = _const_str(call.args[0]) if kind and call.args else None
+            if kind and key:
+                counts[(kind, key)] = counts.get((kind, key), 0) + 1
+    # Every decorated function counts at any nesting depth, and a function with
+    # several decorators registers every one of them (parity with TypeScript).
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                parsed = _decorator_key(decorator)
+                if parsed:
+                    counts[parsed] = counts.get(parsed, 0) + 1
     return [f"{kind}:{key}" for (kind, key), count in sorted(counts.items()) if count > 1]
 
 

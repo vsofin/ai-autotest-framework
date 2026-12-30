@@ -7,8 +7,8 @@ import pytest
 from ai_autotest_framework.data import Data, StateRef
 from ai_autotest_framework.graph import attach_graph_model
 from ai_autotest_framework.page_ast import duplicate_page_keys
-from ai_autotest_framework.runtime import define_page, resolve_data, run_case
-from ai_autotest_framework.text_model import parse_text_model_file
+from ai_autotest_framework.runtime import define_page, resolve_data, run_case, run_chain
+from ai_autotest_framework.text_model import load_text_model_dir, parse_text_model_file
 from ai_autotest_framework.utr_obligations import extract_obligations, obligation_signal
 
 
@@ -186,3 +186,139 @@ def test_russian_obligation_ruleset_is_opt_in():
     assert any(item["kind"] == "boundary" for item in boundary)
     branch = extract_obligations('Режим "A" или "B".', config)
     assert any(item["kind"] == "branches" for item in branch)
+
+def test_link_only_alias_is_the_inverse_of_standalone():
+    parsed = parse_text_model_file(
+        "# table: demo\nrole: user\nlink-only: true\n\n"
+        "## tc1: Case [DEMO-E2E-01]\n"
+        "link-only: false\n"
+        "- step\n"
+        "  => ok [DEMO-E2E-01]\n",
+        "demo.model.md",
+    )
+    assert parsed["problems"] == []
+    assert parsed["table"]["standalone"] is False
+    assert parsed["cases"][0]["standalone"] is True
+
+
+def test_standalone_false_without_link_target_is_a_problem():
+    graph = {
+        "id": "demo",
+        "start": "root",
+        "nodes": [{"id": "root", "title": "Root", "url": "/", "menu": "Dashboard", "menuSource": True}],
+        "edges": [],
+    }
+    tables = [{"id": "solo", "node": "root", "kind": "positive", "roles": ["user"], "standalone": False}]
+    cases = [
+        {
+            "id": "solo.tc1",
+            "num": 1,
+            "table": "solo",
+            "title": "Solo",
+            "roles": ["user"],
+            "reqs": [],
+            "tags": [],
+            "steps": [{"text": "open", "id": "open", "data": None, "expects": []}],
+        }
+    ]
+    problems, result = attach_graph_model(
+        graph, tables, cases, file_label="demo", policy={"requireKindPairs": False, "allowStartTables": True}
+    )
+    assert any("standalone: false" in problem and "solo.tc1" in problem for problem in problems)
+    assert result["executions"] == []
+
+
+def test_standalone_false_without_graph_is_a_problem(tmp_path):
+    (tmp_path / "solo.model.md").write_text(
+        "# table: solo\nrole: user\nstandalone: false\n\n"
+        "## tc1: Solo [DEMO-E2E-01]\n"
+        "- open\n"
+        "  => ok [DEMO-E2E-01]\n",
+        encoding="utf-8",
+    )
+    loaded = load_text_model_dir(tmp_path)
+    assert any("standalone: false" in problem and "solo" in problem for problem in loaded["problems"])
+
+
+def test_resolve_data_keeps_non_plain_objects():
+    import datetime
+
+    date = datetime.datetime(2020, 1, 1)
+    resolved = resolve_data({"d": date, "r": Data.ref("name")}, {"name": "v"})
+    assert resolved["d"] is date
+    assert resolved["r"] == "v"
+
+
+def test_duplicate_keys_count_every_decorator():
+    source = (
+        "from x import action, check\n"
+        "class P:\n"
+        '    @action("k")\n'
+        '    @check("k")\n'
+        "    def m1(self):\n"
+        "        pass\n"
+        "\n"
+        '    @action("k")\n'
+        '    @check("k")\n'
+        "    def m2(self):\n"
+        "        pass\n"
+    )
+    assert duplicate_page_keys(source) == ["action:k", "check:k"]
+
+
+def test_duplicate_keys_accept_keyword_key():
+    source = (
+        "from x import action\n"
+        '@action(key="k")\n'
+        "def a(ctx):\n"
+        "    pass\n"
+        "\n"
+        '@action(key="k")\n'
+        "def b(ctx):\n"
+        "    pass\n"
+    )
+    assert duplicate_page_keys(source) == ["action:k"]
+
+
+def test_russian_negative_signal_ignores_bare_negation():
+    config = {"obligationRuleset": "ru-utr"}
+    negative = extract_obligations("Гость не может открыть раздел.", config)
+    assert negative and negative[0]["kind"] == "negative"
+    assert obligation_signal(negative[0], "пользователь не авторизован", config) is False
+    assert obligation_signal(negative[0], "раздел недоступен", config) is True
+
+
+def test_obligation_ruleset_auto_follows_lint_ruleset():
+    text = "Гость не может открыть раздел."
+    assert extract_obligations(text, {"obligationRuleset": "auto", "lint": {"ruleset": "ste100"}}) == []
+    russian = extract_obligations(text, {"obligationRuleset": "auto", "lint": {"ruleset": "ru-utr"}})
+    assert russian and russian[0]["kind"] == "negative"
+    assert extract_obligations(text, {"obligationRuleset": "ru"})[0]["kind"] == "negative"
+
+
+def test_state_refs_resolve_across_chain_segments_and_report_missing_keys():
+    seen = []
+
+    def set_name(ctx, data=None):
+        ctx.set_state("name", "chain-value")
+
+    def use_ref(ctx, data=None):
+        seen.append(data)
+
+    run_chain(
+        {
+            "segments": [
+                {"name": "first", "steps": [{"text": "set", "id": "set", "data": None, "expects": []}]},
+                {
+                    "name": "second",
+                    "steps": [{"text": "use", "id": "use", "data": Data.ref("name"), "expects": []}],
+                },
+            ]
+        },
+        page=None,
+        actions={"set": set_name, "use": use_ref},
+        checks={},
+    )
+    assert seen == ["chain-value"]
+    with pytest.raises(KeyError, match="ATF state key"):
+        resolve_data(Data.ref("missing"), {})

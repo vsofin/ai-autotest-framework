@@ -496,6 +496,7 @@ __all__ = [
     "PageContext",
     "PageRegistry",
     "ResourceTracker",
+    "StateRef",
     "assertion",
     "create_data",
     "define_page",

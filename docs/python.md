@@ -184,7 +184,8 @@ and honours `utr.ignorePatterns`; branch terms still come from the original text
 Set `utr.obligationRuleset: "ru-utr"` (or `"auto"`) to enable built-in Russian
 negative/boundary/branch patterns. Step data may reference `ctx.state` with
 `Data.ref("key")` or `{"$state": "key"}`. Table/case `standalone: false` skips
-standalone execution of a linked target case; direct-page links synthesize an
+standalone execution of a linked target case and is an error when the case is
+not a link target or the model has no graph; direct-page links synthesize an
 `open-page-*` transition when no menu route exists; duplicate action/check keys
 are reported by verification and rejected by the runtime registry.
 

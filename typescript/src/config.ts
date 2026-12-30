@@ -352,7 +352,7 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
         config.utr?.obligationRuleset !== undefined &&
         !["en", "ru", "ru-utr", "auto"].includes(config.utr.obligationRuleset)
     ) {
-        throw new Error(`${where("utr.obligationRuleset")} must be "en", "ru-utr" or "auto"`);
+        throw new Error(`${where("utr.obligationRuleset")} must be "en", "ru", "ru-utr" or "auto"`);
     }
     if (config.utr?.ignorePatterns !== undefined) {
         const ignore = config.utr.ignorePatterns;

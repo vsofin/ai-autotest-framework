@@ -446,7 +446,7 @@ def attach_graph_model(
                 continue
             target = node_by_id[target_node]
             url = str(target.get("url") or "")
-            if not url or re.search(r"[:<>\[]", url):
+            if not url or re.search(r"[:<>\[\]]", url):
                 continue
             edge_id = f"direct-{source_node}-{target_node}"
             if edge_id in known_edge_ids:
@@ -732,6 +732,16 @@ def attach_graph_model(
             }
         )
 
+    # Cases reached by at least one valid link run as chain segments, so
+    # `standalone: false` is legitimate for them.
+    link_targets: set[str] = set()
+    for case in cases:
+        for link in case.get("links") or []:
+            if link.get("_valid", True) is False:
+                continue
+            for case_id in link.get("cases") or []:
+                link_targets.add(case_id)
+
     def expand_case(
         source_table_id: str,
         source_case_id: str,
@@ -740,10 +750,20 @@ def attach_graph_model(
         segments: list[dict[str, Any]],
         used_links: int,
         role: str,
+        standalone: bool = True,
     ) -> None:
         case = case_by_id[current_case_id]
         links = [link for link in (case.get("links") or []) if link.get("_valid", True)]
         if not links:
+            # A chain source whose links are all invalid falls back to its own
+            # execution, unless it opted out of standalone runs.
+            if current_case_id == source_case_id and not standalone:
+                if current_case_id not in link_targets:
+                    problems.append(
+                        f'{file_label}: case "{current_case_id}" sets standalone: false but is not a link target, '
+                        "so it would produce no test"
+                    )
+                return
             make_execution(source_table_id, source_case_id, segments, used_links, role)
             return
         for link in links:
@@ -784,6 +804,7 @@ def attach_graph_model(
                         next_segments,
                         used_links + 1,
                         role,
+                        standalone,
                     )
                 else:
                     make_execution(source_table_id, source_case_id, next_segments, used_links + 1, role)
@@ -815,11 +836,18 @@ def attach_graph_model(
                 ]
                 standalone = case.get("standalone")
                 if standalone is None:
-                    standalone = table.get("standalone", True)
+                    standalone = table.get("standalone")
+                if standalone is None:
+                    standalone = True
                 if case.get("links"):
-                    expand_case(table["id"], case["id"], case["id"], node_id, segments, 0, role)
+                    expand_case(table["id"], case["id"], case["id"], node_id, segments, 0, role, standalone)
                 elif standalone:
                     make_execution(table["id"], case["id"], segments, 0, role)
+                elif case["id"] not in link_targets:
+                    problems.append(
+                        f'{file_label}: case "{case["id"]}" sets standalone: false but is not a link target, '
+                        "so it would produce no test"
+                    )
 
     for case in cases:
         for link in case.get("links") or []:

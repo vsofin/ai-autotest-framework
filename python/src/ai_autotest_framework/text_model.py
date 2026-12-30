@@ -233,7 +233,9 @@ def parse_text_model_file(
                 elif key in ("standalone", "link-only", "link_only"):
                     lowered = val.strip().lower()
                     if lowered in ("true", "yes", "on", "1", "false", "no", "off", "0"):
-                        table_standalone = lowered in ("true", "yes", "on", "1")
+                        truthy = lowered in ("true", "yes", "on", "1")
+                        # `link-only: true` means "only as a chain segment", the inverse of `standalone`.
+                        table_standalone = truthy if key == "standalone" else not truthy
                     else:
                         problems.append(f'{where}: field "{key}" must be true or false')
                 elif key == "path":
@@ -268,9 +270,11 @@ def parse_text_model_file(
             elif key in ("standalone", "link-only", "link_only"):
                 lowered = value.lower()
                 if lowered in ("true", "yes", "on", "1", "false", "no", "off", "0"):
-                    current_case["standalone"] = lowered in ("true", "yes", "on", "1")
+                    truthy = lowered in ("true", "yes", "on", "1")
+                    # `link-only: true` means "only as a chain segment", the inverse of `standalone`.
+                    current_case["standalone"] = truthy if key == "standalone" else not truthy
                 else:
-                    problems.append(f"{where}: case field {key!r} must be true or false")
+                    problems.append(f'{where}: case field "{key}" must be true or false')
             elif key == "tags":
                 parsed_tags = [item.strip().lower() for item in value.split(",") if item.strip()]
                 current_case["tags"] = list(dict.fromkeys([*current_case["tags"], *parsed_tags]))
@@ -675,6 +679,19 @@ def load_text_model_dir(
             )
             problems.extend(graph_problems)
             executions.extend(attached["executions"])
+
+    # `standalone: false` only means something for chain segments of a graph.
+    if not graphs:
+        for table in tables:
+            if table.get("standalone") is False:
+                problems.append(
+                    f'{table["id"]}: standalone: false has no effect without a graph; remove it or declare a graph'
+                )
+        for item in cases:
+            if item.get("standalone") is False:
+                problems.append(
+                    f'case {item["id"]}: standalone: false has no effect without a graph; remove it or declare a graph'
+                )
 
     if requirements is not None:
         covered = {code for item in cases for code in item["reqs"]}

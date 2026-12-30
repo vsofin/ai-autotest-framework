@@ -32,6 +32,10 @@ export function resolveData(value: unknown, state: Record<string, unknown>): unk
     }
     if (Array.isArray(value)) return value.map((item) => resolveData(item, state));
     if (value && typeof value === "object") {
+        const proto = Object.getPrototypeOf(value);
+        // Date, Map, Set and class instances keep their prototype, exactly like
+        // the Python port, which only rewrites dicts and lists.
+        if (proto !== Object.prototype && proto !== null) return value;
         const record = value as Record<string, unknown>;
         const keys = Object.keys(record);
         if (keys.length === 1 && (keys[0] === "$state" || keys[0] === "$ref")) {
@@ -39,7 +43,12 @@ export function resolveData(value: unknown, state: Record<string, unknown>): unk
             if (typeof key === "string" && Object.prototype.hasOwnProperty.call(state, key)) return state[key];
             throw new Error(`ATF state key "${String(key)}" is not set`);
         }
-        return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, resolveData(item, state)]));
+        const resolved = Object.fromEntries(Object.entries(record).map(([key, item]) => [key, resolveData(item, state)]));
+        for (const symbol of Object.getOwnPropertySymbols(record)) {
+            const descriptor = Object.getOwnPropertyDescriptor(record, symbol);
+            if (descriptor) Object.defineProperty(resolved, symbol, descriptor);
+        }
+        return resolved;
     }
     return value;
 }

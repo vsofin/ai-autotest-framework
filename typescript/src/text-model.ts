@@ -290,7 +290,9 @@ export function parseTextModelFile(
                 } else if (key === "standalone" || key === "link-only" || key === "link_only") {
                     const lowered = val.trim().toLowerCase();
                     if (["true", "yes", "on", "1", "false", "no", "off", "0"].includes(lowered)) {
-                        tableStandalone = ["true", "yes", "on", "1"].includes(lowered);
+                        const truthy = ["true", "yes", "on", "1"].includes(lowered);
+                        // `link-only: true` means "only as a chain segment", the inverse of `standalone`.
+                        tableStandalone = key === "standalone" ? truthy : !truthy;
                     } else {
                         problems.push(`${where}: field "${key}" must be true or false`);
                     }
@@ -340,7 +342,9 @@ export function parseTextModelFile(
             } else if (key === "standalone" || key === "link-only" || key === "link_only") {
                 const lowered = value.toLowerCase();
                 if (["true", "yes", "on", "1", "false", "no", "off", "0"].includes(lowered)) {
-                    currentCase.standalone = ["true", "yes", "on", "1"].includes(lowered);
+                    const truthy = ["true", "yes", "on", "1"].includes(lowered);
+                    // `link-only: true` means "only as a chain segment", the inverse of `standalone`.
+                    currentCase.standalone = key === "standalone" ? truthy : !truthy;
                 } else {
                     problems.push(`${where}: case field "${key}" must be true or false`);
                 }
@@ -768,6 +772,20 @@ export function loadTextModelDir(
             );
             problems.push(...attached.problems);
             executions.push(...attached.executions);
+        }
+    }
+
+    // `standalone: false` only means something for chain segments of a graph.
+    if (!graphs.length) {
+        for (const table of tables) {
+            if (table.standalone === false) {
+                problems.push(`${table.id}: standalone: false has no effect without a graph; remove it or declare a graph`);
+            }
+        }
+        for (const item of tc) {
+            if (item.standalone === false) {
+                problems.push(`case ${item.id}: standalone: false has no effect without a graph; remove it or declare a graph`);
+            }
         }
     }
 

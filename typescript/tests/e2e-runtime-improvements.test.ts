@@ -7,9 +7,10 @@ import test from "node:test";
 import { Data, StateRef, resolveData } from "../src/data.js";
 import { duplicatePageKeys } from "../src/page-ast.js";
 import { definePage } from "../src/runtime.js";
-import { runCase } from "../src/step.js";
+import { runCase, runChain } from "../src/step.js";
 import { loadTextModelDir, parseTextModelFile } from "../src/text-model.js";
 import { extractObligations, obligationSignal } from "../src/utr-obligations.js";
+import type { UtrConfig } from "../src/types.js";
 
 function modelDir(files: Record<string, string>): string {
     const dir = mkdtempSync(join(tmpdir(), "atf-e2e-"));
@@ -56,8 +57,11 @@ test("standalone: false skips standalone execution but keeps link chain", () => 
     const loaded = loadTextModelDir(dir, { options: { graph: { requireKindPairs: false, allowStartTables: true } } });
     assert.deepEqual(loaded.problems, []);
     assert.equal(loaded.model.tables.find((t) => t.id === "target")?.standalone, false);
-    const targetStandalone = loaded.model.executions?.filter((e) => e.name.includes("target_tc1"));
-    assert.ok(targetStandalone?.every((e) => e.segments.length > 1));
+    const executions = loaded.model.executions ?? [];
+    const targetExecutions = executions.filter((e) => e.segments.some((segment) => segment.caseId === "target.tc1"));
+    assert.ok(targetExecutions.length > 0);
+    assert.ok(targetExecutions.every((e) => e.segments.length > 1));
+    assert.equal(executions.length, 1);
 });
 
 test("standalone directive round-trips", () => {
@@ -162,4 +166,117 @@ test("Russian obligation ruleset is explicitly selectable", () => {
     assert.equal(obligationSignal(negative[0], "раздел недоступен", config), true);
     assert.ok(extractObligations("Длина имени от 2 до 40 символов.", config).some((o) => o.kind === "boundary"));
     assert.ok(extractObligations('Режим "A" или "B".', config).some((o) => o.kind === "branches"));
+});
+
+test("link-only is the inverse of standalone", () => {
+    const parsed = parseTextModelFile(
+        "# table: demo\nrole: user\nlink-only: true\n\n## tc1: Case [DEMO-E2E-01]\nlink-only: false\n- step\n  => ok [DEMO-E2E-01]\n",
+        "demo.model.md",
+    );
+    assert.deepEqual(parsed.problems, []);
+    assert.equal(parsed.table?.standalone, false);
+    assert.equal(parsed.cases[0].standalone, true);
+});
+
+test("standalone: false without a link target is a problem", () => {
+    const dir = modelDir({
+        "demo.graph.md": [
+            "# graph: demo",
+            "start: root",
+            "## node: root",
+            "title: Root",
+            "url: /",
+            "menu: Dashboard",
+        ].join("\n"),
+        "solo.model.md": [
+            "# table: solo",
+            "role: user",
+            "node: root",
+            "kind: positive",
+            "standalone: false",
+            "## tc1: Solo [DEMO-E2E-01]",
+            "- open",
+            "  => ok [DEMO-E2E-01]",
+        ].join("\n"),
+    });
+    const loaded = loadTextModelDir(dir, { options: { graph: { requireKindPairs: false, allowStartTables: true } } });
+    assert.ok(loaded.problems.some((problem) => problem.includes("standalone: false") && problem.includes("solo.tc1")));
+    assert.equal(loaded.model.executions?.length ?? 0, 0);
+});
+
+test("standalone: false without a graph is a problem", () => {
+    const dir = modelDir({
+        "solo.model.md": [
+            "# table: solo",
+            "role: user",
+            "standalone: false",
+            "## tc1: Solo [DEMO-E2E-01]",
+            "- open",
+            "  => ok [DEMO-E2E-01]",
+        ].join("\n"),
+    });
+    const loaded = loadTextModelDir(dir, {});
+    assert.ok(loaded.problems.some((problem) => problem.includes("standalone: false") && problem.includes("solo")));
+});
+
+test("resolveData keeps non-plain objects intact", () => {
+    const date = new Date(0);
+    const map = new Map([["a", 1]]);
+    const resolved = resolveData({ d: date, m: map, r: Data.ref("name") }, { name: "v" }) as Record<string, unknown>;
+    assert.equal(resolved.d, date);
+    assert.equal(resolved.m, map);
+    assert.equal(resolved.r, "v");
+});
+
+test("duplicate keys count every decorator", () => {
+    const source = [
+        "class P {",
+        '  @action("k")',
+        '  @check("k")',
+        "  m1() {}",
+        '  @action("k")',
+        '  @check("k")',
+        "  m2() {}",
+        "}",
+    ].join("\n");
+    assert.deepEqual(duplicatePageKeys(source), ["action:k", "check:k"]);
+});
+
+test("Russian negative signal ignores a bare negation", () => {
+    const config = { obligationRuleset: "ru-utr" as const };
+    const negative = extractObligations("Гость не может открыть раздел.", config);
+    assert.equal(negative[0]?.kind, "negative");
+    assert.equal(obligationSignal(negative[0], "пользователь не авторизован", config), false);
+    assert.equal(obligationSignal(negative[0], "раздел недоступен", config), true);
+});
+
+test("obligationRuleset auto follows utr.lint.ruleset", () => {
+    const text = "Гость не может открыть раздел.";
+    const english: UtrConfig = { obligationRuleset: "auto", lint: { ruleset: "ste100" } };
+    const russian: UtrConfig = { obligationRuleset: "auto", lint: { ruleset: "ru-utr" } };
+    assert.deepEqual(extractObligations(text, english), []);
+    assert.equal(extractObligations(text, russian)[0]?.kind, "negative");
+    assert.equal(extractObligations(text, { obligationRuleset: "ru" })[0]?.kind, "negative");
+});
+
+test("state references resolve across chain segments and report missing keys", async () => {
+    const seen: unknown[] = [];
+    await runChain(
+        {
+            segments: [
+                { name: "first", steps: [{ text: "set", expects: [] }] },
+                { name: "second", steps: [{ text: "use", data: Data.ref("name"), expects: [] }] },
+            ],
+        },
+        {
+            page: null,
+            actions: new Map([
+                ["set", (ctx: any) => { ctx.setState("name", "chain-value"); }],
+                ["use", (_ctx: any, data: unknown) => { seen.push(data); }],
+            ]),
+            checks: new Map(),
+        },
+    );
+    assert.deepEqual(seen, ["chain-value"]);
+    assert.throws(() => resolveData(Data.ref("missing"), {}), /ATF state key "missing" is not set/);
 });

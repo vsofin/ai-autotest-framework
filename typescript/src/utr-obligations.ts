@@ -86,8 +86,10 @@ const RU_BOUNDARY_PATTERNS: RegExp[] = [
 const RU_BRANCH_CONTEXT = word("режим[\\p{L}\\p{N}_]*|состояни[\\p{L}\\p{N}_]*|статус[\\p{L}\\p{N}_]*|вариант[\\p{L}\\p{N}_]*|переключател[\\p{L}\\p{N}_]*|параметр[\\p{L}\\p{N}_]*");
 const RU_CONDITIONAL_BRANCH = word("если|когда|иначе|в\\s+случае\\s+ошибки");
 const RU_OR_PATTERN = /\s+(?:или|либо)\s+/i;
+// Deliberately narrow: a bare «не» or «ошибка» in the corpus would mark every
+// negative obligation as covered, the way the English signal is limited to `disabled`.
 const RU_NEGATIVE_SIGNAL = word(
-    "не|нельзя|невозможно|недоступ[\\p{L}\\p{N}_]*|запрещ[\\p{L}\\p{N}_]*|скрыт[\\p{L}\\p{N}_]*|отклон[\\p{L}\\p{N}_]*|отказ[\\p{L}\\p{N}_]*|ошибк[\\p{L}\\p{N}_]*|" +
+    "нельзя|невозможно|недоступ[\\p{L}\\p{N}_]*|запрещ[\\p{L}\\p{N}_]*|скрыт[\\p{L}\\p{N}_]*|отклон[\\p{L}\\p{N}_]*|отказ[\\p{L}\\p{N}_]*|" +
         "неактив[\\p{L}\\p{N}_]*|отсутств[\\p{L}\\p{N}_]*|не\\s+показ[\\p{L}\\p{N}_]*|не\\s+работ[\\p{L}\\p{N}_]*",
 );
 const RU_BOUNDARY_EXPLICIT_SIGNAL = word(
