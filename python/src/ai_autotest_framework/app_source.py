@@ -34,6 +34,7 @@ def normalize_route(raw: str) -> str:
     normalized = re.sub(r"<[^>]+>", ":param", normalized)
     normalized = re.sub(r"\[\.\.\.[^\]]+\]", ":param", normalized)
     normalized = re.sub(r"\[[^\]]+\]", ":param", normalized)
+    normalized = re.sub(r"\{[^}]+\}", ":param", normalized)
     normalized = re.sub(r":[a-zA-Z0-9_]+", ":param", normalized)
     normalized = re.sub(r"/\d+(?=/|$)", "/:param", normalized)
     normalized = re.sub(r"/+$", "", normalized)

@@ -14,6 +14,7 @@ const VALUELESS_FLAGS = new Set([
     "check",
     "strict",
     "warnings-as-errors",
+    "fix-standalone",
 ]);
 
 /// Parse `--flag`, `--name=value` and `--name value` arguments into an options map.

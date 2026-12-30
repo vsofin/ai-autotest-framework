@@ -141,7 +141,34 @@ function wrappedInAssertion(expr: ts.Expression | undefined): boolean {
 }
 
 /// Names of functions/methods marked with `@assertion` or `assertion(fn)`.
-export function extractAssertionHelpers(sourceText: string): Set<string> {
+function aliasTarget(expr: ts.Expression | undefined, known: ReadonlySet<string>): boolean {
+    if (!expr) return false;
+    if (ts.isCallExpression(expr)) return wrappedInAssertion(expr);
+    if (ts.isIdentifier(expr)) return known.has(expr.text) || expr.text === "assertion";
+    return false;
+}
+
+function collectAliases(sf: ts.SourceFile, known: ReadonlySet<string>): Set<string> {
+    const result = new Set<string>();
+    let changed = true;
+    while (changed) {
+        changed = false;
+        const current = new Set([...known, ...result]);
+        for (const statement of sf.statements) {
+            if (!ts.isVariableStatement(statement)) continue;
+            for (const declaration of statement.declarationList.declarations) {
+                if (!ts.isIdentifier(declaration.name) || !aliasTarget(declaration.initializer, current)) continue;
+                if (!result.has(declaration.name.text)) {
+                    result.add(declaration.name.text);
+                    changed = true;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+export function extractAssertionHelpers(sourceText: string, known?: ReadonlySet<string>): Set<string> {
     const sf = ts.createSourceFile("helper.ts", sourceText, ts.ScriptTarget.Latest, true);
     const result = new Set<string>();
     const visit = (node: ts.Node) => {
@@ -154,17 +181,32 @@ export function extractAssertionHelpers(sourceText: string): Set<string> {
         ts.forEachChild(node, visit);
     };
     visit(sf);
+    for (const alias of collectAliases(sf, new Set([...(known ?? []), ...result]))) result.add(alias);
     return result;
 }
 
 export function loadAssertionHelpers(dirs: readonly string[] | undefined): Set<string> {
     const result = new Set<string>();
+    const sources: string[] = [];
     for (const dir of dirs ?? []) {
         for (const file of walkFiles(dir, [".ts", ".tsx"])) {
             try {
-                for (const name of extractAssertionHelpers(readFileSync(file, "utf8"))) result.add(name);
+                const text = readFileSync(file, "utf8");
+                sources.push(text);
+                for (const name of extractAssertionHelpers(text)) result.add(name);
             } catch {
                 // unreadable helper files are reported by code-lint
+            }
+        }
+    }
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const text of sources) {
+            for (const name of extractAssertionHelpers(text, result)) {
+                if (result.has(name)) continue;
+                result.add(name);
+                changed = true;
             }
         }
     }

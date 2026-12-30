@@ -74,7 +74,7 @@ The framework core intentionally minimizes dependencies so that verification is 
 
 ## Status
 
-Current release: `0.5.0` (`0.5.x`, pre-1.0). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.5.0`.
+Current release: `0.8.0` (`0.8.x`, pre-1.0). The public API is stable enough for external projects, though minor versions may evolve. The package is distributed via npm and PyPI as `ai-autotest-framework`; to install this revision from a tag, use `github:vsofin/ai-autotest-framework#v0.8.0`.
 
 ## Install
 
@@ -86,7 +86,7 @@ npx atf --help
 Or install directly from the repository tag:
 
 ```bash
-npm install --save-dev "github:vsofin/ai-autotest-framework#v0.5.0"
+npm install --save-dev "github:vsofin/ai-autotest-framework#v0.8.0"
 ```
 
 Requirements: Node.js 22.6 or later, TypeScript 5.9 (installed as a dependency). The generated TypeScript specs import `@playwright/test` and `allure-js-commons`; `@playwright/test` is installed by the host project, and `allure-js-commons` is declared as an optional peer dependency (`>=3.0.0`):
@@ -188,9 +188,10 @@ One file is one table (a screen or a section). File name: `<table.id>.model.md`.
 | `## tc<N>: <title> [REQ-...] @tag` | A case. Requirement codes and tags are optional. |
 | `route: ...` / `role: ...` / `tags: ...` / `path: ...` after `## tcN` | Case-level overrides: graph route target, roles (role matrix), tags, screen chain. Optional. |
 | `- <step text> [#id] [\| "data"]` | A step. The explicit id stabilizes the generated function name. |
+| `  save: <key>` | Store the action return value in `ctx.state` under `<key>`; later data can use `Data.ref("<key>")` / `{"$state": "<key>"}`. |
 | `  => <text> [REQ-...] [\| "data"]` | An expectation of the step above. |
 
-Data cells accept a literal (`"user@example.com"`), a number, or a built-in generator call (`Data.text()`, `Data.digits()`, `Data.email()`, `Data.int(min, max)`, `Data.oneOf(...)`, `Data.date(minYear, maxYear)`, `Data.env(name, fallback)`). A step may have several expectations.
+Data cells accept a literal (`"user@example.com"`), a number, or a built-in generator call (`Data.text()`, `Data.digits()`, `Data.email()`, `Data.int(min, max)`, `Data.oneOf(...)`, `Data.date(minYear, maxYear)`, `Data.env(name, fallback)`, `Data.unique(prefix)`). A step may have several expectations. Structured JSON data may contain generator or state references as string expressions: `| {"Name": "Data.unique('default/e2e')", "Ref": "Data.ref('created')"}`. They are evaluated per generated test and nested `{"$state": "key"}` / `{"$ref": "key"}` objects are resolved recursively at runtime.
 
 ### Lightweight runtime entry (`ai-autotest-framework/runtime`)
 
@@ -203,7 +204,7 @@ export { GENERATORS };
 export const Data = createData({ emailDomain: "my-project.test" });
 ```
 
-Exported runtime values: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `diffLine`, `runCase`, `runChain`, `NotImplemented`, `definePage`, `ResourceTracker`, `graphOpenMenu`, `graphOpenPage`, `graphExpectPage`, `trackCleanup`, `waitUntil`; exported types: `DataOptions`, `CaseData`, `CaseChainData`, `CaseSegmentData`, `CaseStepData`, `RunCaseContext`, `StepBody`, `PageRegistry`. `definePage()` returns the action/check registry used by generated Page Object stubs (parity with Python `define_page`). This entry is **Node-only** (not a browser entry), because `data.ts` uses `node:crypto` and `process.env`. Email domain resolution priority in `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, with a shared per-process serial counter across instances. Parser helpers (`resolveKeys`, `isRedundantId`) remain on the root entry.
+Exported runtime values: `transliterate`, `slug`, `keyOf`, `Data`, `GENERATORS`, `createData`, `normalizeEol`, `sameText`, `sameGeneratedText`, `diffLine`, `runCase`, `runChain`, `NotImplemented`, `definePage`, `ResourceTracker`, `NestedTable`, `clickJs`, `pickOption`, `normText`, `compactText`, `graphOpenMenu`, `graphOpenPage`, `graphExpectPage`, `trackCleanup`, `waitUntil`; exported types: `DataOptions`, `CaseData`, `CaseChainData`, `CaseSegmentData`, `CaseStepData`, `RunCaseContext`, `StepBody`, `PageRegistry`. `definePage()` returns the action/check registry used by generated Page Object stubs (parity with Python `define_page`). This entry is **Node-only** (not a browser entry), because `data.ts` uses `node:crypto` and `process.env`. Email domain resolution priority in `createData`: `options.emailDomain` → `process.env.ATF_EMAIL_DOMAIN` → `"example.test"`, with a shared per-process serial counter across instances. Parser helpers (`resolveKeys`, `isRedundantId`) remain on the root entry.
 
 The parser reports problems with file and line. `atf parse` exits non-zero on problems and leaves the existing `model.json` untouched, and `atf generate` refuses to run on a broken model.
 
@@ -211,7 +212,7 @@ The parser reports problems with file and line. `atf parse` exits non-zero on pr
 
 | Command | What it does |
 | --- | --- |
-| `atf parse` | Parse `*.model.md` into `<e2eDir>/model/model.json` (default `e2e/model/model.json`); print a summary. |
+| `atf parse` | Parse `*.model.md` into `<e2eDir>/model/model.json` (default `e2e/model/model.json`); print a summary. `--fix-standalone` inserts `standalone: false` into link-target cases that inherit standalone execution (a link without an explicit case list marks every case attached to its target node); files stay untouched when the fix would introduce model problems. |
 | `atf generate` | Generate Playwright specs and Page Object stubs. |
 | `atf verify` | Fail when generated files differ from the model. |
 | `atf diff` | Show the structural difference from the saved `model.json` (`--text` prints the current model). |
@@ -288,6 +289,8 @@ Exit code 1 when there is at least one finding. `paths.pageHelperDirs` adds reus
 lint: { code: { allow: ["pages/legacy.ts", "pages/shop.ts:weak-label"] } },
 ```
 
+A justified fixed wait can be suppressed inline on the call line or the line above: `page.waitForTimeout(300); // atf: allow-sleep -- angular re-render` (Python/TS comments use the same `atf: allow-sleep` marker).
+
 ### Runtime context and graph navigation
 
 Generated specs pass the project fixtures into the Page Object context:
@@ -295,16 +298,17 @@ Generated specs pass the project fixtures into the Page Object context:
 - `runtime.buildFixture` / `runtime.apiFixture` provide `ctx.build` / `ctx.api`.
 - `runtime.assertions` injects `ctx.softAssert(cond, options)` and `ctx.knownBug(bugs, options)`. Without a provider `softAssert` behaves like `assert` and `knownBug` swallows nothing; with a provider `build` is required.
 - `ctx.waitUntil(predicate, { timeout, interval, msg })` polls until the predicate is truthy; `ctx.waitFor(target, { state, timeout })` waits for a CSS selector, a Playwright locator or a predicate (also exported as `waitFor(pageOrCtx, target, options)`; `timeout` and `interval` are seconds); `ctx.trackCleanup(callback)` (or `trackCleanup(ctx, callback)`) registers teardown that runs LIFO after `runCase` / `runChain`, even when a step fails.
-- `ctx.state` is a shared dictionary for the whole case/chain (`ctx.setState(key, value)` / `ctx.getState(key, fallback)`); all chain segments see the same object.
-- Step data after `|` may be a JSON object or array (`| {"timeout": 10}`); a token that starts with `{` or `[` must be valid JSON.
+- `ctx.state` is a shared dictionary for the whole case/chain (`ctx.setState(key, value)` / `ctx.getState(key, fallback)`); all chain segments see the same object. A model step with `save: <key>` stores the action return value there automatically.
+- Step data after `|` may be a JSON object or array (`| {"timeout": 10}`); a token that starts with `{` or `[` must be valid JSON. Nested strings such as `"Data.unique('e2e')"` and `"Data.ref('created')"` are rendered as runtime expressions.
+- `NestedTable` (runtime export, both stacks) wraps a repeatable table inside a form/drawer: locate it by header labels, add/fill/delete rows, read row values, select combobox/choice-input values; `clickJs` / `click_js` and `pickOption` / `pick_option` are the underlying overlay-safe helpers, and `normText` / `norm_text` and `compactText` / `compact_text` normalize UI text for comparisons.
 
 `runtime.graphNavigation` (`menuWaitMs`, `collapseButton`, `urlAliases`, `readySelectors`, `readyTimeout`, or `false` to disable) generates `open-menu-*`, `open-page-*` and `page-*-opened` functions from the node `url` / `menu` / `ready` metadata; the helpers come from `runtime.graphImport` (default: the package runtime entry). A node may declare `ready: <selector>` (or `readySelectors` in config, which takes precedence); the generated navigation waits for that selector after opening the page, with `readyTimeout` in seconds (default 10). The generated graph Page Object carries an `atf-generated-sha256` fingerprint: `generate` rewrites it while it is untouched, keeps a hand-edited file, and `verify` reports the drift.
 
-Page Objects share one module per table by default; `page-object: <table-id>` in a table header makes several model tables reuse the same Page Object file (for example when one UI page has two datagrids). Reusable helper methods may be marked with `@assertion` (TypeScript) or `@assertion` from `ai_autotest_framework.runtime` (Python); a plain TypeScript function uses `const helper = assertion(fn)`. Only explicitly marked helpers count for method calls (`obj.method()`), so a method name never matches a same-file helper by accident. `paths.pageHelperDirs` tells the analyzer where to find them. A Page Object with dynamically registered keys may declare `PAGE_ACTIONS` / `PAGE_CHECKS` (arrays or object keys) to suppress generated stubs and drift for those keys; a manifest key the model never uses is still reported as an extra key.
+Page Objects share one module per table by default; `page-object: <table-id>` in a table header makes several model tables reuse the same Page Object file (for example when one UI page has two datagrids). Reusable helper methods may be marked with `@assertion` (TypeScript) or `@assertion` from `ai_autotest_framework.runtime` (Python); a plain TypeScript function uses `const helper = assertion(fn)`. Simple aliases (`const alias = helper`, `alias = helper`) inherit the assertion mark. Only explicitly marked helpers count for method calls (`obj.method()`), so a method name never matches a same-file helper by accident. `paths.pageHelperDirs` tells the analyzer where to find them. A Page Object with dynamically registered keys may declare `PAGE_ACTIONS` / `PAGE_CHECKS` (arrays or object keys) to suppress generated stubs and drift for those keys; a manifest key the model never uses is still reported as an extra key.
 
-Duplicate action/check keys are rejected by the runtime registry and reported by `verify` / `check`. A table or case may set `standalone: false` (alias `link-only: true`) so a linked target case is generated only as a chain segment, not as an independent test. `standalone: false` is an error when the case is not a link target or when the model has no graph, because it would produce no test. Links from direct pages (`menu-source: false`) get a synthesized direct `open-page-*` transition when the target node has a static URL. Step/expectation data can reference `ctx.state` with `Data.ref("key")` or `{"$state": "key"}` / `{"$ref": "key"}`; values are resolved for every action/check, including linked chain segments.
+Duplicate action/check keys are rejected by the runtime registry and reported by `verify` / `check`. A table or case may set `standalone: false` (alias `link-only: true`) so a linked target case is generated only as a chain segment, not as an independent test. Run `atf parse --fix-standalone` to mark link-target cases automatically. `standalone: false` is an error when the case is not a link target or when the model has no graph, because it would produce no test. Links from direct pages (`menu-source: false`) get a synthesized direct `open-page-*` transition when the target node has a static URL. Step/expectation data can reference `ctx.state` with `Data.ref("key")` or `{"$state": "key"}` / `{"$ref": "key"}`; values are resolved for every action/check, including linked chain segments.
 
-UTR obligation extraction ignores inline code and quoted literals (`disabled`, `hidden` in UI labels do not create obligations) and accepts `utr.ignorePatterns` for additional project terms. Branch terms are still read from the original text, so alternatives written as literals stay provable. Set `utr.obligationRuleset: "ru-utr"` (or `"auto"` to follow `utr.lint.ruleset`) for built-in Russian negative/boundary/branch patterns; the default remains English for compatibility.
+UTR obligation extraction ignores inline code and quoted literals (`disabled`, `hidden` in UI labels do not create obligations) and accepts `utr.ignorePatterns` for additional project terms. Branch terms are still read from the original text, so alternatives written as literals stay provable. Set `utr.obligationRuleset: "ru-utr"` (or `"auto"` to follow `utr.lint.ruleset`) for built-in Russian negative/boundary/branch patterns; the default remains English for compatibility. The `ru-utr` negative signal also accepts wording such as «ошибка» and «не сохранён». Set `utr.strictBranchCoverage: true` to require branch alternatives to be proved by distinct step or expectation parts instead of one combined phrase.
 
 Duplicate requirement codes are an error in every command, not only in `atf check`.
 ## Requirement documents
@@ -347,7 +351,7 @@ pip install "ai-autotest-framework[runtime]"
 # or, from a checkout:
 pip install -e ".[runtime,dev]"
 # or, from the repository tag:
-pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.5.0"
+pip install "ai-autotest-framework[runtime] @ git+https://github.com/vsofin/ai-autotest-framework@v0.8.0"
 ```
 
 The framework core has no runtime dependencies. Generated Python specs require `pytest`, `pytest-playwright`, `allure-pytest`, and `pytest-subtests` (for chained scenarios), plus `playwright`; the `runtime` extra installs all of them. Install Playwright browsers separately with `python -m playwright install chromium`.

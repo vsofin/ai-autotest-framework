@@ -30,6 +30,17 @@ export function sameText(actual: string | null, expected: string): boolean {
     return actual !== null && normalizeEol(actual) === normalizeEol(expected);
 }
 
+function trimTrailingBlankLines(text: string): string {
+    const lines = normalizeEol(text).split("\n");
+    while (lines.length > 0 && (lines[lines.length - 1] ?? "").trim() === "") lines.pop();
+    return lines.join("\n");
+}
+
+/// Compare generated artifacts ignoring CRLF/LF and trailing blank lines (backlog M-03).
+export function sameGeneratedText(actual: string | null, expected: string): boolean {
+    return actual !== null && trimTrailingBlankLines(actual) === trimTrailingBlankLines(expected);
+}
+
 /// First line where the artifact diverges from the expected one: CI needs to know
 /// what exactly changed, not just that it is "stale". An empty string means no divergence.
 export function diffLine(actual: string | null, expected: string): string {

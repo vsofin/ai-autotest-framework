@@ -10,10 +10,10 @@ import { join, relative, sep } from "node:path";
 import ts from "typescript";
 
 import { keyOf, slug } from "./keys.js";
-import { compareCodePoints, sameText } from "./text.js";
+import { compareCodePoints, sameGeneratedText, sameText } from "./text.js";
 import { analyzePageObject, duplicatePageKeys, loadAssertionHelpers, pageObjectId, readPageModuleText } from "./page-ast.js";
 import { graphForTable, graphPageId, modelGraphs } from "./graph.js";
-import { isDataCall } from "./text-model.js";
+import { containsDataCall, isDataCall } from "./text-model.js";
 import type {
     ModelCase,
     ModelExecution,
@@ -80,12 +80,18 @@ function escapeString(value: string): string {
 function renderDataExpr(data: unknown): string {
     if (data === null || data === undefined) return "null";
     if (typeof data === "string") return isDataCall(data) ? data.trim() : escapeString(data);
+    if (Array.isArray(data)) return `[${data.map((item) => renderDataExpr(item)).join(", ")}]`;
+    if (typeof data === "object") {
+        return `{${Object.entries(data as Record<string, unknown>)
+            .map(([key, value]) => `${escapeString(key)}: ${renderDataExpr(value)}`)
+            .join(", ")}}`;
+    }
     return JSON.stringify(data);
 }
 
 function caseUsesDataGenerator(item: ModelCase): boolean {
     return item.steps.some(
-        (s) => isDataCall(s.data) || s.expects.some((e) => isDataCall(e.data)),
+        (s) => containsDataCall(s.data) || s.expects.some((e) => containsDataCall(e.data)),
     );
 }
 
@@ -314,6 +320,7 @@ export function renderSpec(
             lines.push(`                    text: ${escapeString(step.text)},`);
             if (explicitId) lines.push(`                    id: ${escapeString(explicitId)},`);
             lines.push(`                    data: ${renderDataExpr(step.data)},`);
+            if (step.save) lines.push(`                    save: ${escapeString(step.save)},`);
             lines.push("                    expects: [");
             for (const exp of step.expects) {
                 const expExplicitId = exp.id && exp.id !== slug(exp.text) ? exp.id : null;
@@ -606,7 +613,7 @@ function executionUsesData(execution: ModelExecution, caseById: Map<string, Mode
     // the spec, so both decide whether the `Data` import is needed.
     return execution.segments.some((segment) =>
         segmentSteps(segment, caseById).some(
-            (step) => isDataCall(step.data) || step.expects.some((e) => isDataCall(e.data)),
+            (step) => containsDataCall(step.data) || step.expects.some((e) => containsDataCall(e.data)),
         ),
     );
 }
@@ -619,6 +626,7 @@ function renderStepsLines(steps: readonly ModelStep[], indent: string): string[]
         lines.push(`${indent}    text: ${escapeString(step.text)},`);
         if (explicitId) lines.push(`${indent}    id: ${escapeString(explicitId)},`);
         lines.push(`${indent}    data: ${renderDataExpr(step.data)},`);
+        if (step.save) lines.push(`${indent}    save: ${escapeString(step.save)},`);
         lines.push(`${indent}    expects: [`);
         for (const exp of step.expects) {
             const expId = exp.id && exp.id !== slug(exp.text) ? exp.id : null;
@@ -789,7 +797,7 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
                   tablesById,
               )
             : renderSpec(table, cases, config, tablesById);
-        if (!existsSync(specPath) || !sameText(readFileSync(specPath, "utf8"), specText)) {
+        if (!existsSync(specPath) || !sameGeneratedText(readFileSync(specPath, "utf8"), specText)) {
             writeFileSync(specPath, specText, "utf8");
             written.push(specPath);
         }
@@ -814,7 +822,7 @@ export function writeGeneratedFiles(model: TestModel, config: ProjectConfig): st
         if (existsSync(pagePath)) {
             const current = readFileSync(pagePath, "utf8");
             if (current.startsWith("// GENERATED state graph navigation") && isUnmodifiedGenerated(current)) {
-                if (!sameText(current, graphText)) {
+                if (!sameGeneratedText(current, graphText)) {
                     writeFileSync(pagePath, graphText, "utf8");
                     written.push(pagePath);
                 }
@@ -884,7 +892,7 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
             : renderSpec(table, cases, config, tablesById);
         if (!existsSync(specPath)) {
             drift.push(`missing spec: ${specName}`);
-        } else if (!sameText(readFileSync(specPath, "utf8"), expectedSpec)) {
+        } else if (!sameGeneratedText(readFileSync(specPath, "utf8"), expectedSpec)) {
             drift.push(`spec diverges from the model: ${specName}`);
         }
     }
@@ -933,7 +941,7 @@ export function verifyGeneratedFiles(model: TestModel, config: ProjectConfig): s
         } else {
             if (
                 fullPageText.startsWith("// GENERATED state graph navigation") &&
-                !sameText(fullPageText, renderGraphPageStub(graph, config))
+                !sameGeneratedText(fullPageText, renderGraphPageStub(graph, config))
             ) {
                 drift.push(
                     isUnmodifiedGenerated(fullPageText)

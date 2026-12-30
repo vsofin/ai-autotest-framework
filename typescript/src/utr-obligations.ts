@@ -86,11 +86,14 @@ const RU_BOUNDARY_PATTERNS: RegExp[] = [
 const RU_BRANCH_CONTEXT = word("режим[\\p{L}\\p{N}_]*|состояни[\\p{L}\\p{N}_]*|статус[\\p{L}\\p{N}_]*|вариант[\\p{L}\\p{N}_]*|переключател[\\p{L}\\p{N}_]*|параметр[\\p{L}\\p{N}_]*");
 const RU_CONDITIONAL_BRANCH = word("если|когда|иначе|в\\s+случае\\s+ошибки");
 const RU_OR_PATTERN = /\s+(?:или|либо)\s+/i;
-// Deliberately narrow: a bare «не» or «ошибка» in the corpus would mark every
-// negative obligation as covered, the way the English signal is limited to `disabled`.
+// Broad by design for ru-utr: validation-error wording (ошибк*) and explicit
+// negations (не сохранён, не удалён, ...) prove a negative obligation. A bare
+// «не» is still rejected, unlike the English signal limited to `disabled`.
 const RU_NEGATIVE_SIGNAL = word(
     "нельзя|невозможно|недоступ[\\p{L}\\p{N}_]*|запрещ[\\p{L}\\p{N}_]*|скрыт[\\p{L}\\p{N}_]*|отклон[\\p{L}\\p{N}_]*|отказ[\\p{L}\\p{N}_]*|" +
-        "неактив[\\p{L}\\p{N}_]*|отсутств[\\p{L}\\p{N}_]*|не\\s+показ[\\p{L}\\p{N}_]*|не\\s+работ[\\p{L}\\p{N}_]*",
+        "неактив[\\p{L}\\p{N}_]*|отсутств[\\p{L}\\p{N}_]*|ошибк[\\p{L}\\p{N}_]*|не\\s+показ[\\p{L}\\p{N}_]*|не\\s+работ[\\p{L}\\p{N}_]*|" +
+        "не\\s+сохран[\\p{L}\\p{N}_]*|не\\s+примен[\\p{L}\\p{N}_]*|не\\s+отображ[\\p{L}\\p{N}_]*|не\\s+удал[\\p{L}\\p{N}_]*|" +
+        "не\\s+создан[\\p{L}\\p{N}_]*|не\\s+измен[\\p{L}\\p{N}_]*",
 );
 const RU_BOUNDARY_EXPLICIT_SIGNAL = word(
     "превыш[\\p{L}\\p{N}_]*|лимит[\\p{L}\\p{N}_]*|границ[\\p{L}\\p{N}_]*|диапазон[\\p{L}\\p{N}_]*|максимум[\\p{L}\\p{N}_]*|минимум[\\p{L}\\p{N}_]*|не\\s+более|не\\s+менее",
@@ -453,6 +456,87 @@ export function obligationSignal(
     return false;
 }
 
+function partText(value: unknown): string {
+    if (typeof value === "string") return value;
+    try {
+        return JSON.stringify(value) ?? String(value);
+    } catch {
+        return String(value);
+    }
+}
+
+function caseParts(c: CaseLike, code?: string): string[] {
+    const steps = c.steps ?? [];
+    const scoped = steps.some((s) => (s.expects ?? []).some((e) => Array.isArray(e.reqs) && e.reqs.length > 0));
+    const parts: string[] = [];
+    for (const step of steps) {
+        if (step.text) parts.push(step.text);
+        if (step.data !== null && step.data !== undefined) parts.push(partText(step.data));
+        for (const exp of step.expects ?? []) {
+            if (code !== undefined && scoped) {
+                const reqs = Array.isArray(exp.reqs) ? exp.reqs : [];
+                if (!reqs.includes(code)) continue;
+            }
+            if (exp.text) parts.push(exp.text);
+            if (exp.data !== null && exp.data !== undefined) parts.push(partText(exp.data));
+        }
+    }
+    return parts.map((part) => part.toLowerCase()).filter(Boolean);
+}
+
+function phraseInText(text: string, phrase: string): boolean {
+    const wanted = phrase.trim().toLowerCase();
+    if (!wanted) return false;
+    const escaped = wanted.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+    const left = /^[\p{L}\p{N}_]/u.test(wanted) ? "(?<![\\p{L}\\p{N}_])" : "";
+    const right = /[\p{L}\p{N}_]$/u.test(wanted) ? "(?![\\p{L}\\p{N}_])" : "";
+    return new RegExp(left + escaped + right, "u").test(text);
+}
+
+/// Assign each item to a distinct part (augmenting-path matching), so one
+/// short alternative can never greedily steal the part of a longer one.
+function assignDistinct(
+    parts: readonly string[],
+    items: readonly string[],
+    matches: (part: string, item: string) => boolean,
+): boolean {
+    if (!items.length) return false;
+    const owner: number[] = new Array(parts.length).fill(-1);
+    const assign = (itemIndex: number, seen: boolean[]): boolean => {
+        const item = items[itemIndex];
+        if (item === undefined) return false;
+        for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+            if (seen[partIndex] || !matches(parts[partIndex] ?? "", item)) continue;
+            seen[partIndex] = true;
+            const previous = owner[partIndex] ?? -1;
+            if (previous === -1 || assign(previous, seen)) {
+                owner[partIndex] = itemIndex;
+                return true;
+            }
+        }
+        return false;
+    };
+    for (let itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+        if (!assign(itemIndex, new Array(parts.length).fill(false))) return false;
+    }
+    return true;
+}
+
+function strictBranchSignal(
+    obligation: Obligation,
+    cases: readonly CaseLike[],
+    code?: string,
+): boolean {
+    const parts = cases.flatMap((c) => caseParts(c, code));
+    if (obligation.cue.includes(" / ")) {
+        const items = obligation.cue.split(" / ").map((item) => item.trim().toLowerCase());
+        return assignDistinct(parts, items, phraseInText);
+    }
+    const terms = obligation.terms ?? [];
+    if (!terms.length) return false;
+    return assignDistinct(parts, terms, (part, term) => corpusHasTerm(part, term));
+}
+
 /// Check whether steps, data, and expectations of the linked cases close the
 /// extracted obligations.
 export function evaluateObligations(
@@ -462,8 +546,12 @@ export function evaluateObligations(
     config?: UtrObligationConfig,
 ): Obligation[] {
     const corpus = code ? casesCorpusForReq(cases, code) : casesCorpus(cases);
-    return obligations.map((ob) => ({
-        ...ob,
-        covered: cases.length > 0 && obligationSignal(ob, corpus, config),
-    }));
+    const strict = Boolean(config?.strictBranchCoverage);
+    return obligations.map((ob) => {
+        let covered = cases.length > 0 && obligationSignal(ob, corpus, config);
+        if (covered && strict && ob.kind === "branches") {
+            covered = strictBranchSignal(ob, cases, code);
+        }
+        return { ...ob, covered };
+    });
 }

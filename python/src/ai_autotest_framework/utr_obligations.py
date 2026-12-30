@@ -100,11 +100,13 @@ RU_BOUNDARY_PATTERNS: list[re.Pattern[str]] = [
 RU_BRANCH_CONTEXT = _word(r"режим\w*|состояни\w*|статус\w*|вариант\w*|переключател\w*|параметр\w*")
 RU_CONDITIONAL_BRANCH = _word(r"если|когда|иначе|в\s+случае\s+ошибки")
 RU_OR_PATTERN = re.compile(r"\s+(?:или|либо)\s+", re.IGNORECASE)
-# Deliberately narrow: a bare «не» or «ошибка» in the corpus would mark every
-# negative obligation as covered, the way the English signal is limited to `disabled`.
+# Broad by design for ru-utr: validation-error wording (ошибк*) and explicit
+# negations (не сохранён, не удалён, ...) prove a negative obligation; a bare «не» is still rejected.
 RU_NEGATIVE_SIGNAL = _word(
     r"нельзя|невозможно|недоступ\w*|запрещ\w*|скрыт\w*|отклон\w*|отказ\w*|"
-    r"неактив\w*|отсутств\w*|не\s+показ\w*|не\s+работ\w*"
+    r"неактив\w*|отсутств\w*|ошибк\w*|не\s+показ\w*|не\s+работ\w*|"
+    r"не\s+сохран\w*|не\s+примен\w*|не\s+отображ\w*|не\s+удал\w*|"
+    r"не\s+создан\w*|не\s+измен\w*"
 )
 RU_BOUNDARY_EXPLICIT_SIGNAL = _word(
     r"превыш\w*|лимит\w*|границ\w*|диапазон\w*|максимум\w*|минимум\w*|не\s+более|не\s+менее"
@@ -503,6 +505,76 @@ def obligation_signal(obligation: Obligation, corpus: str, config: Any = None) -
     return False
 
 
+def _case_parts(case: dict[str, Any], code: str | None) -> list[str]:
+    """Atomic step/expectation texts of a case, without its title."""
+    steps = case.get("steps") or []
+    has_scoped = any(
+        isinstance(exp.get("reqs"), list) and bool(exp.get("reqs"))
+        for step in steps
+        for exp in (step.get("expects") or [])
+    )
+    parts: list[str] = []
+    for step in steps:
+        parts.append(str(step.get("text") or ""))
+        if step.get("data") is not None:
+            parts.append(str(step.get("data")))
+        for exp in step.get("expects") or []:
+            if code is not None and has_scoped:
+                reqs = exp.get("reqs") or []
+                if code not in reqs:
+                    continue
+            parts.append(str(exp.get("text") or ""))
+            if exp.get("data") is not None:
+                parts.append(str(exp.get("data")))
+    return [part.lower() for part in parts if part]
+
+
+def _phrase_in_text(text: str, phrase: str) -> bool:
+    wanted = phrase.strip().lower()
+    if not wanted:
+        return False
+    left = r"(?<!\w)" if re.match(r"\w", wanted) else ""
+    right = r"(?!\w)" if re.search(r"\w$", wanted) else ""
+    return re.search(left + re.escape(wanted) + right, text) is not None
+
+
+def _assign_distinct(parts: list[str], items: list[str], matches: Any) -> bool:
+    """Assign each item to a distinct part using augmenting-path matching."""
+    if not items:
+        return False
+    owner = [-1] * len(parts)
+
+    def assign(item_index: int, seen: list[bool]) -> bool:
+        item = items[item_index]
+        for part_index, part in enumerate(parts):
+            if seen[part_index] or not matches(part, item):
+                continue
+            seen[part_index] = True
+            previous = owner[part_index]
+            if previous == -1 or assign(previous, seen):
+                owner[part_index] = item_index
+                return True
+        return False
+
+    for item_index in range(len(items)):
+        if not assign(item_index, [False] * len(parts)):
+            return False
+    return True
+
+
+def _strict_branch_signal(obligation: Obligation, cases: list[dict[str, Any]], code: str | None, config: Any) -> bool:
+    """Require branch alternatives to be proved by distinct step/expectation parts."""
+    parts = [part for case in cases for part in _case_parts(case, code)]
+    cue = obligation.get("cue", "")
+    if " / " in cue:
+        items = [item.strip().lower() for item in cue.split(" / ")]
+        return _assign_distinct(parts, items, _phrase_in_text)
+    terms = obligation.get("terms") or []
+    if not terms:
+        return False
+    return _assign_distinct(parts, terms, _corpus_has_term)
+
+
 def evaluate_obligations(
     obligations: list[Obligation],
     cases: list[dict[str, Any]],
@@ -510,7 +582,11 @@ def evaluate_obligations(
     config: Any = None,
 ) -> list[Obligation]:
     corpus = cases_corpus_for_req(cases, code) if code else cases_corpus(cases)
-    return [
-        {**obligation, "covered": bool(cases) and obligation_signal(obligation, corpus, config)}
-        for obligation in obligations
-    ]
+    strict_branches = bool(_cfg(config, "strictBranchCoverage", "strict_branch_coverage", False))
+    result: list[Obligation] = []
+    for obligation in obligations:
+        covered = bool(cases) and obligation_signal(obligation, corpus, config)
+        if covered and strict_branches and obligation.get("kind") == "branches":
+            covered = _strict_branch_signal(obligation, cases, code, config)
+        result.append({**obligation, "covered": covered})
+    return result

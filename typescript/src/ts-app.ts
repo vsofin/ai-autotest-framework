@@ -23,6 +23,7 @@ export function normalizeRoute(raw: string): string {
         .replace(/<[^>]+>/g, ":param")
         .replace(/\[\.\.\.[^\]]+\]/g, ":param")
         .replace(/\[[^\]]+\]/g, ":param")
+        .replace(/\{[^}]+\}/g, ":param")
         .replace(/:[a-zA-Z0-9_]+/g, ":param")
         .replace(/\/\d+(?=\/|$)/g, "/:param")
         .replace(/\/+$/, "");

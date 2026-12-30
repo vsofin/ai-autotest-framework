@@ -14,6 +14,7 @@
     tags: <tag1>, <tag2>                # optional extra tags
     path: /a -> /b                      # optional states of this case (legacy tables)
     - <step text> [#explicit-id] [| "literal" or Data.fn(...)]
+      save: <state key>                 # optional, stores the action return value
       => <expectation text> [#explicit-id] [REQ-A-01] [| "literal" or Data.fn(...)]
 """
 
@@ -46,6 +47,28 @@ def _data_call_name(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _data_call_names(value: Any) -> list[str]:
+    if isinstance(value, str):
+        name = _data_call_name(value)
+        return [name] if name else []
+    if isinstance(value, dict):
+        return [name for item in value.values() for name in _data_call_names(item)]
+    if isinstance(value, (list, tuple)):
+        return [name for item in value for name in _data_call_names(item)]
+    return []
+
+
+def contains_data_call(value: Any) -> bool:
+    """True when a data token or any nested JSON string is a `Data.<gen>(...)` call."""
+    return bool(_data_call_names(value))
+
+
+def _validate_nested_data_calls(value: Any, where: str, problems: list[str], generators: set[str] | frozenset[str]) -> None:
+    for name in _data_call_names(value):
+        if name not in generators:
+            problems.append(f"{where}: unknown data generator Data.{name}")
+
+
 def _parse_data_token(
     raw: str,
     where: str,
@@ -58,10 +81,12 @@ def _parse_data_token(
     if trimmed.startswith(("{", "[")):
         # A token that starts with `{` or `[` is always a JSON object or array.
         try:
-            return json.loads(trimmed)
+            parsed = json.loads(trimmed)
         except ValueError:
             problems.append(f"{where}: invalid structured data {trimmed}")
             return trimmed
+        _validate_nested_data_calls(parsed, where, problems, generators)
+        return parsed
     if trimmed.startswith('"'):
         try:
             parsed = json.loads(trimmed)
@@ -255,6 +280,17 @@ def parse_text_model_file(
                 problems.append(f"{where}: case route is empty")
             else:
                 current_case["route"] = value
+            continue
+
+        if trimmed.lower().startswith("save:"):
+            if current_step is None:
+                problems.append(f"{where}: save without a preceding step")
+                continue
+            key = trimmed.split(":", 1)[1].strip()
+            if not key or any(ch.isspace() for ch in key):
+                problems.append(f"{where}: save requires a non-empty state key")
+            else:
+                current_step["save"] = key
             continue
 
         case_meta = re.match(r"^(roles?|tags|path|standalone|link-only|link_only):\s*(.*)$", trimmed, re.IGNORECASE)
@@ -456,7 +492,10 @@ def parse_text_model_file(
                 if exp["reqs"]:
                     record["reqs"] = exp["reqs"]
                 expects.append(record)
-            steps.append({"text": step["text"], "id": step_id, "data": step["data"], "expects": expects})
+            record_step: dict[str, Any] = {"text": step["text"], "id": step_id, "data": step["data"], "expects": expects}
+            if step.get("save"):
+                record_step["save"] = step["save"]
+            steps.append(record_step)
         epics, features = resolve_req_meta(raw_case["reqs"])
         cases.append(
             {
@@ -807,6 +846,8 @@ def format_text_model_table(table: dict[str, Any], cases: list[dict[str, Any]]) 
             id_part = f" #{step['id']}" if step.get("id") and step["id"] != auto_key else ""
             data_part = f" | {_format_data_token(step['data'])}" if step.get("data") is not None else ""
             lines.append(f"- {step['text']}{id_part}{data_part}")
+            if step.get("save"):
+                lines.append(f"  save: {step['save']}")
             for exp in step["expects"]:
                 auto_check = auto_checks[check_index]
                 check_index += 1

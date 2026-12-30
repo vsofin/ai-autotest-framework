@@ -354,6 +354,9 @@ export function validateConfig(config: ProjectConfig, source = "atf.config"): vo
     ) {
         throw new Error(`${where("utr.obligationRuleset")} must be "en", "ru", "ru-utr" or "auto"`);
     }
+    if (config.utr?.strictBranchCoverage !== undefined && typeof config.utr.strictBranchCoverage !== "boolean") {
+        throw new Error(`${where("utr.strictBranchCoverage")} must be true or false`);
+    }
     if (config.utr?.ignorePatterns !== undefined) {
         const ignore = config.utr.ignorePatterns;
         if (!Array.isArray(ignore) || ignore.some((item) => !(item instanceof RegExp))) {

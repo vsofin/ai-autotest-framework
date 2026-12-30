@@ -25,8 +25,8 @@ from .page_ast import (
     page_object_id,
     read_page_module_text,
 )
-from .text import same_text
-from .text_model import is_data_call
+from .text import same_generated_text, same_text
+from .text_model import contains_data_call, is_data_call
 
 SPEC_HEADER = (
     "# GENERATED from the test model. Do not edit: edit the model\n"
@@ -67,7 +67,9 @@ def _render_data_expr(data: Any) -> str:
 
 def _case_uses_data_generator(item: dict[str, Any]) -> bool:
     for step in item.get("steps", []):
-        if is_data_call(step.get("data")) or any(is_data_call(exp.get("data")) for exp in step.get("expects", [])):
+        if contains_data_call(step.get("data")) or any(
+            contains_data_call(exp.get("data")) for exp in step.get("expects", [])
+        ):
             return True
     return False
 
@@ -252,6 +254,8 @@ def render_spec(
             if explicit_id:
                 lines.append(f"                'id': {_escape(str(explicit_id))},")
             lines.append(f"                'data': {_render_data_expr(step.get('data'))},")
+            if step.get("save"):
+                lines.append(f"                'save': {_escape(str(step['save']))},")
             lines.append("                'expects': [")
             for exp in step.get("expects", []):
                 exp_id = exp.get("id") if exp.get("id") and exp.get("id") != slug(exp.get("text", "")) else None
@@ -541,7 +545,9 @@ def _execution_uses_data(execution: dict[str, Any], case_by_id: dict[str, dict[s
     # spec, so both decide whether the `Data` import is needed.
     for segment in execution.get("segments", []):
         for step in _segment_steps(segment, case_by_id):
-            if is_data_call(step.get("data")) or any(is_data_call(exp.get("data")) for exp in step.get("expects", [])):
+            if contains_data_call(step.get("data")) or any(
+                contains_data_call(exp.get("data")) for exp in step.get("expects", [])
+            ):
                 return True
     return False
 
@@ -555,6 +561,8 @@ def _render_steps_block(steps: list[dict[str, Any]], indent: str) -> list[str]:
         if explicit_id:
             lines.append(f"{indent}    'id': {_escape(str(explicit_id))},")
         lines.append(f"{indent}    'data': {_render_data_expr(step.get('data'))},")
+        if step.get("save"):
+            lines.append(f"{indent}    'save': {_escape(str(step['save']))},")
         lines.append(f"{indent}    'expects': [")
         for exp in step.get("expects", []):
             exp_id = exp.get("id") if exp.get("id") and exp.get("id") != slug(exp.get("text", "")) else None
@@ -817,7 +825,7 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
             )
         else:
             spec_text = render_spec(table, cases, config, tables_by_id)
-        if not spec_path.exists() or not same_text(spec_path.read_text(encoding="utf-8"), spec_text):
+        if not spec_path.exists() or not same_generated_text(spec_path.read_text(encoding="utf-8"), spec_text):
             spec_path.write_text(spec_text, encoding="utf-8", newline="\n")
             written.append(str(spec_path))
 
@@ -849,7 +857,7 @@ def write_generated_files(model: dict[str, Any], config: dict[str, Any]) -> list
             if existing_text.startswith("# GENERATED state graph navigation") and _is_unmodified_generated(
                 existing_text
             ):
-                if not same_text(existing_text, graph_text):
+                if not same_generated_text(existing_text, graph_text):
                     graph_page_path.write_text(graph_text, encoding="utf-8", newline="\n")
                     written.append(str(graph_page_path))
             elif _append_missing_stubs(graph_page_path, existing_text, expected_graph, "graph"):
@@ -920,7 +928,7 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
             expected_spec = render_spec(table, cases, config, tables_by_id)
         if not spec_path.exists():
             drift.append(f"missing spec: {spec_name}")
-        elif not same_text(spec_path.read_text(encoding="utf-8"), expected_spec):
+        elif not same_generated_text(spec_path.read_text(encoding="utf-8"), expected_spec):
             drift.append(f"spec diverges from the model: {spec_name}")
 
     for page_id, group_tables in page_groups.items():
@@ -967,7 +975,7 @@ def verify_generated_files(model: dict[str, Any], config: dict[str, Any]) -> lis
             drift.append(f"missing graph Page Object: {graph_stem}.py")
         else:
             existing_graph_text = graph_page_path.read_text(encoding="utf-8")
-            if existing_graph_text.startswith("# GENERATED state graph navigation") and not same_text(
+            if existing_graph_text.startswith("# GENERATED state graph navigation") and not same_generated_text(
                 existing_graph_text, render_graph_page_stub(graph, config)
             ):
                 if _is_unmodified_generated(existing_graph_text):

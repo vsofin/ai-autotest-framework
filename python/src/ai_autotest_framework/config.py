@@ -374,6 +374,10 @@ def validate_config(config: dict[str, Any], source: str = "atf.config") -> None:
         ruleset = utr_cfg.get("obligationRuleset", utr_cfg.get("obligation_ruleset"))
         if ruleset is not None and ruleset not in ("en", "ru", "ru-utr", "auto"):
             raise ValueError(f'{where("utr.obligationRuleset")} must be "en", "ru", "ru-utr" or "auto"')
+    if isinstance(utr_cfg, dict):
+        strict = utr_cfg.get("strictBranchCoverage", utr_cfg.get("strict_branch_coverage"))
+        if strict is not None and not isinstance(strict, bool):
+            raise ValueError(f'{where("utr.strictBranchCoverage")} must be true or false')
     if isinstance(utr_cfg, dict) and utr_cfg.get("lint") is not None:
         lint = utr_cfg["lint"]
         if not isinstance(lint, dict):

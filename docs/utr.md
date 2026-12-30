@@ -74,6 +74,11 @@ words next to the alternative marker (for example, `tap` and `right` in
 `long tap or right click`). Conditional branches are checked by the first
 meaningful words of the condition clause.
 
+With `utr.strictBranchCoverage: true`, every branch alternative must be
+proved by a distinct step or expectation part instead of one combined phrase.
+The `ru-utr` negative signal also accepts wording such as «ошибка» and
+«не сохранён».
+
 Inline code spans, quoted literals and `utr.ignorePatterns` are masked before
 cues are detected, so a UI label such as `disabled` or "hidden" does not create
 an obligation. Branch terms are still read from the original text at the same

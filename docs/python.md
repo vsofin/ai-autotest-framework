@@ -144,7 +144,11 @@ and `completeness` support both table kinds.
 Runtime helpers (`ai_autotest_framework.runtime`): `define_page`, `run_case`,
 `run_chain`, `open_page`, `graph_open_menu`, `graph_open_page`,
 `graph_expect_page`, `assertion`, `wait_until`, `wait_for`, `ResourceTracker`,
-`Data`, `key_of`, `slug`, `transliterate`.
+`Data`, `key_of`, `slug`, `transliterate`, `NestedTable`, `click_js`,
+`pick_option`, `norm_text`, `compact_text`. `NestedTable` is the generic helper
+for repeatable tables inside forms/drawers; `click_js` and `pick_option` handle
+overlay-safe clicks and re-rendering comboboxes; `norm_text` / `compact_text`
+normalize header and cell text for comparisons.
 
 `PageContext` also exposes `ctx.build` / `ctx.api` (when `buildFixture` /
 `apiFixture` are configured), `ctx.soft_assert(...)`, `ctx.known_bug(...)`,
@@ -176,14 +180,19 @@ is untouched, keeps a hand-edited file, and `verify` reports the drift.
 A table may set `page-object: <table-id>` to reuse another table's Page Object
 module (several tables on one UI page). Helper methods marked with `@assertion`
 (or `@assertion()`) from `ai_autotest_framework.runtime` in `pageHelperDirs`
-count as real checks when called from a Page Object; only marked helpers count
-for method calls. A dynamically registered Page Object may declare
+count as real checks when called from a Page Object; simple aliases inherit the
+mark; only marked helpers count for method calls. A dynamically registered Page Object may declare
 `PAGE_ACTIONS` / `PAGE_CHECKS` to suppress stubs and drift for the keys the
 model uses. UTR obligation extraction ignores inline code and quoted literals
 and honours `utr.ignorePatterns`; branch terms still come from the original text.
 Set `utr.obligationRuleset: "ru-utr"` (or `"auto"`) to enable built-in Russian
-negative/boundary/branch patterns. Step data may reference `ctx.state` with
-`Data.ref("key")` or `{"$state": "key"}`. Table/case `standalone: false` skips
+negative/boundary/branch patterns; the Russian negative signal accepts «ошибка»
+and «не сохранён», and `utr.strictBranchCoverage: true` requires alternate
+branches to be proved by distinct step/expectation parts. Step data may
+reference `ctx.state` with `Data.ref("key")` or `{"$state": "key"}`. `atf parse
+--fix-standalone` marks link-target cases (including all cases attached to a link
+node when the link has no case list) with `standalone: false`; it restores the
+files when the fix would add model problems. Table/case `standalone: false` skips
 standalone execution of a linked target case and is an error when the case is
 not a link target or the model has no graph; direct-page links synthesize an
 `open-page-*` transition when no menu route exists; duplicate action/check keys
@@ -193,7 +202,8 @@ are reported by verification and rejected by the runtime registry.
 (fixed delays), `weak-literal-check` (assertions that only look for a literal
 label, including `startswith` / `endswith` / `to_contain_text` / `to_have_text`)
 and `unreadable-file`; `lint.code.allow` suppresses entries by path relative to
-`pagesDir` or a helper directory, optionally `path:function`. Duplicate
+`pagesDir` or a helper directory, optionally `path:function`; a justified fixed
+wait may also carry inline `# atf: allow-sleep` on the call line or line above. Duplicate
 requirement codes are an error in every command.
 
 ### Graph policy, role matrix and lint rules in Python

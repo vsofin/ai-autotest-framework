@@ -7,7 +7,8 @@
 
 export { transliterate, slug, keyOf } from "./keys.js";
 export { Data, GENERATORS, StateRef, createData, resolveData, type DataOptions } from "./data.js";
-export { normalizeEol, sameText, diffLine } from "./text.js";
+export { normalizeEol, sameGeneratedText, sameText, diffLine } from "./text.js";
+export { NestedTable, clickJs, compactText, normText, pickOption } from "./nested.js";
 export {
     NotImplemented,
     ResourceTracker,

@@ -19,7 +19,8 @@ import { resultsCommand } from "./results.js";
 import { runCoreCheck } from "./runner.js";
 import { traceabilityCommand } from "./traceability.js";
 import { verifyGeneratedFiles, writeGeneratedFiles } from "./codegen.js";
-import { optionString, parseCliOptions } from "./cli-options.js";
+import { optionFlag, optionString, parseCliOptions } from "./cli-options.js";
+import { fixStandaloneTargets } from "./fixes.js";
 import { utrLintCommand } from "./utr-lint.js";
 import { codeLintCommand } from "./code-lint.js";
 import type { ProjectConfig } from "./types.js";
@@ -52,7 +53,7 @@ Usage:
   atf <command> [options]
 
 Commands:
-  parse         Parse *.model.md into model/model.json
+  parse         Parse *.model.md into model/model.json (--fix-standalone inserts standalone: false)
   generate      Generate Playwright specs and Page Object stubs
   verify        Verify that generated files match the model
   diff          Show the structural difference from the committed model
@@ -187,8 +188,37 @@ async function main(argv: readonly string[]): Promise<number> {
     }
 }
 
+function fixStandaloneDir(config: ProjectConfig): string | null {
+    const source = config.modelSource as { directory?: unknown } | undefined;
+    if (source !== undefined) {
+        return typeof source.directory === "string" && source.directory.trim() ? source.directory : null;
+    }
+    return config.paths.modelDir ?? null;
+}
+
 function runParse(config: ProjectConfig, argv: readonly string[]): number {
     const options = parseCliOptions(argv);
+    if (optionFlag(options, "fix-standalone")) {
+        const directory = fixStandaloneDir(config);
+        if (!directory) {
+            console.log("Standalone fix skipped: modelSource has no text model directory.");
+        } else {
+            const before = loadModel(config);
+            const known = new Set(before.problems);
+            let rejected = false;
+            const changed = fixStandaloneTargets(directory, {
+                validate: () => {
+                    const after = loadModel(config);
+                    const ok = after.problems.every((problem) => known.has(problem));
+                    if (!ok) rejected = true;
+                    return ok;
+                },
+            });
+            if (rejected) console.log("Standalone fix skipped: it would make the model invalid.");
+            else if (changed.length) console.log(`Fixed standalone: false for ${changed.length} case(s): ${changed.join(", ")}`);
+            else console.log("No standalone fixes needed.");
+        }
+    }
     const loaded = loadModel(config);
     console.log(formatSummary(loaded.model, loaded.problems, loaded.coverage));
     if (loaded.problems.length) {
